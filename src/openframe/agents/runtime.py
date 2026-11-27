@@ -1,0 +1,127 @@
+"""How every agent runs a task from its inbox.
+
+An agent receives ``task.assigned``, does its work, and returns result events. The runtime adds
+``task.completed``. Any failure becomes ``task.failed`` with a kind the Orchestrator understands:
+an agent's own ``AgentError``, output that doesn't match the catalog (``invalid_output``), running
+past the deadline (``timeout``), or an unexpected crash (``tool_error``). A task that was superseded
+or already finished is skipped, so a late or duplicate assignment does no work.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol
+
+from pydantic import ValidationError
+from sqlalchemy.orm import sessionmaker
+
+from openframe.bus import Handler, Outcome
+from openframe.db import Task
+from openframe.schemas.events import Envelope
+
+log = logging.getLogger("openframe.agents")
+
+FailureKind = Literal["timeout", "invalid_output", "tool_error", "api_error", "refused"]
+
+
+class AgentError(Exception):
+    def __init__(self, kind: FailureKind, detail: str, *, retryable: bool) -> None:
+        super().__init__(f"{kind}: {detail}")
+        self.kind = kind
+        self.detail = detail
+        self.retryable = retryable
+
+
+@dataclass
+class TaskContext:
+    actor: str
+    assignment: Envelope
+    task: Task
+    result_refs: list[str] = field(default_factory=list)
+    summary: str = ""
+
+    @property
+    def kind(self) -> str:
+        return self.task.kind
+
+    @property
+    def input_refs(self) -> list[str]:
+        return list(self.task.input_refs)
+
+    @property
+    def project_id(self) -> str:
+        return self.assignment.project_id
+
+    def emit(
+        self, type_: str, payload: dict[str, Any], *, correlation: str | None = None, to: str | None = "orchestrator"
+    ) -> Envelope:
+        """Builds a catalog event from this agent for this task. Raises ValidationError if invalid."""
+        return Envelope.model_validate(
+            {
+                "type": type_,
+                "producer": self.actor,
+                "to": to,
+                "project_id": self.project_id,
+                "task_id": self.task.id,
+                "correlation_id": correlation or self.task.id,
+                "payload": payload,
+            }
+        )
+
+
+class TaskAgent(Protocol):
+    actor: str
+
+    async def perform(self, ctx: TaskContext) -> list[Envelope]: ...
+
+
+def _clip(text: str, n: int = 2000) -> str:
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def task_handler(agent: TaskAgent, sessions: sessionmaker) -> Handler:
+    async def handle(env: Envelope) -> Outcome:
+        if env.type != "task.assigned":
+            return Outcome()
+        with sessions() as s:
+            task = s.get(Task, env.task_id)
+            if task is not None:
+                s.expunge(task)
+        if task is None or task.status != "running" or task.agent != agent.actor:
+            return Outcome()  # superseded, finished, or not ours
+        ctx = TaskContext(agent.actor, env, task)
+
+        def failed(kind: FailureKind, detail: str, retryable: bool) -> Outcome:
+            log.warning("%s: %s task %s failed: %s: %s", agent.actor, task.kind, task.id, kind, detail)
+            return Outcome(
+                envelopes=[
+                    ctx.emit(
+                        "task.failed", {"error_kind": kind, "retryable": retryable, "detail": _clip(detail) or kind}
+                    )
+                ]
+            )
+
+        remaining = (task.deadline_at - datetime.now(UTC)).total_seconds()
+        try:
+            results = await asyncio.wait_for(agent.perform(ctx), timeout=max(remaining, 1))
+            done = ctx.emit(
+                "task.completed",
+                {"kind": task.kind, "result_refs": ctx.result_refs[:50], "summary": _clip(ctx.summary)},
+            )
+        except AgentError as exc:
+            return failed(exc.kind, exc.detail, exc.retryable)
+        except ValidationError as exc:
+            return failed(
+                "invalid_output", f"output did not match the event catalog: {exc.error_count()} error(s)", True
+            )
+        except TimeoutError:
+            return failed("timeout", f"{task.kind} did not finish before its deadline", True)
+        except Exception as exc:
+            log.exception("%s crashed", agent.actor)
+            return failed("tool_error", f"{type(exc).__name__}: {exc}", True)
+        return Outcome(envelopes=[*results, done])
+
+    return handle

@@ -38,7 +38,19 @@ Actor = Literal[
     "dashboard",
 ]
 
-TaskKind = Literal["scan", "audit", "strategize", "build", "qa", "publish", "analyze", "learn"]
+TaskKind = Literal["scan", "audit", "answer", "strategize", "build", "qa", "publish", "analyze", "learn"]
+
+#: Which agent does each kind of task. "answer" goes to whichever agent a question was addressed to.
+TASK_AGENTS: dict[str, str] = {
+    "scan": "scout",
+    "audit": "auditor",
+    "strategize": "strategist",
+    "build": "builder",
+    "qa": "qa_guard",
+    "publish": "launcher",
+    "analyze": "analyst",
+    "learn": "librarian",
+}
 QuestionKind = Literal["request_evidence", "challenge_finding", "request_revision", "clarify_constraint"]
 
 #: Collaboration limits the Orchestrator enforces.
@@ -69,6 +81,14 @@ class TaskAssigned(_Payload):
     input_refs: list[Ref] = Field(default_factory=list, max_length=50)
     attempt: Annotated[int, Field(ge=1, le=3)]
     deadline_at: datetime
+
+
+class TaskCompleted(_Payload):
+    """Every task ends with task.completed or task.failed. The Orchestrator moves on only then."""
+
+    kind: TaskKind
+    result_refs: list[Ref] = Field(default_factory=list, max_length=50)
+    summary: Annotated[str, Field(max_length=2000)] = ""
 
 
 class TaskFailed(_Payload):
@@ -160,8 +180,11 @@ class QaFailed(_Payload):
 
 
 class QuestionAsked(_Payload):
+    """Sent to the Orchestrator, which checks the limits and hands the question to ``ask``."""
+
     thread_id: Ref
     kind: QuestionKind
+    ask: Literal["scout", "auditor", "strategist", "builder", "qa_guard", "launcher", "analyst", "librarian"]
     question: Text
     refs: list[Ref] = Field(default_factory=list, max_length=10)
     round: Annotated[int, Field(ge=1, le=MAX_ROUNDS_PER_THREAD)]
@@ -245,6 +268,12 @@ class ProjectCancelled(_Payload):
     reason: Text
 
 
+class ProjectResumed(_Payload):
+    """A user restarts a FAILED project from its last good state."""
+
+    note: Annotated[str, Field(max_length=2000)] = ""
+
+
 # ---- the catalog ---------------------------------------------------------------------------------
 
 
@@ -270,6 +299,7 @@ CATALOG: dict[str, EventSpec] = {
     "task.assigned": _spec(
         TaskAssigned, {"orchestrator"}, _AGENTS, False, "The Orchestrator gives one agent one task."
     ),
+    "task.completed": _spec(TaskCompleted, _AGENTS, {"orchestrator"}, True, "A task finished."),
     "task.failed": _spec(
         TaskFailed, _AGENTS | {"validator"}, {"orchestrator"}, True, "A task failed. Retry, or -> FAILED."
     ),
@@ -309,11 +339,13 @@ CATALOG: dict[str, EventSpec] = {
     ),
     "learning.saved": _spec(LearningSaved, {"librarian"}, {"orchestrator"}, True, "-> LEARNING_SAVED"),
     "project.cancelled": _spec(ProjectCancelled, {"api"}, {"orchestrator"}, True, "-> CANCELLED"),
+    "project.resumed": _spec(ProjectResumed, {"api"}, {"orchestrator"}, True, "FAILED -> last good state"),
 }
 
 EventType = Literal[
     "project.created",
     "task.assigned",
+    "task.completed",
     "task.failed",
     "site.crawled",
     "finding.proposed",
@@ -335,6 +367,7 @@ EventType = Literal[
     "experiment.concluded",
     "learning.saved",
     "project.cancelled",
+    "project.resumed",
 ]
 
 

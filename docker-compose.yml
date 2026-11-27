@@ -7,7 +7,7 @@
 #   redis     message delivery       internal network only (port published for local dev)
 #   api       FastAPI                reaches postgres
 #   browser   isolated Playwright    own network: no route to postgres or redis
-#   worker    orchestrator + agents  added in Milestone 3
+#   worker    relay, orchestrator, sweeper, validator and agents (one process)
 name: openframe
 
 services:
@@ -50,6 +50,26 @@ services:
     volumes: [data:/data]
     depends_on:
       postgres: { condition: service_healthy }
+
+  # Everything that thinks: the outbox relay, the Orchestrator, the sweeper, the validator and the
+  # agents. Same image as the API, different entry point. It reaches the browser over the crawl network.
+  worker:
+    build: { context: ., target: api }
+    command: ["python", "-m", "openframe.worker"]
+    environment:
+      OPENFRAME_DATABASE_URL: postgresql+psycopg://openframe:openframe@postgres:5432/openframe
+      OPENFRAME_REDIS_URL: redis://redis:6379/0
+      OPENFRAME_BROWSER_URL: http://browser:4100
+      OPENFRAME_BROWSER_TOKEN: ${OPENFRAME_BROWSER_TOKEN:-dev-browser-token}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes: [data:/data]
+    networks: [default, crawl]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_started }
+      browser: { condition: service_started }
+    restart: unless-stopped
 
   # The Scout's browser. It treats every website as untrusted:
   # - only on the "crawl" network, so it can't reach postgres, redis or the API by name;

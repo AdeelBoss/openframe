@@ -22,7 +22,21 @@ from openframe.store import Store
 TEST_DATABASE_URL = os.environ.get(
     "OPENFRAME_TEST_DATABASE_URL", "postgresql+psycopg://openframe:openframe@127.0.0.1:15432/openframe_test"
 )
-TABLES = ("messages", "findings", "snapshots", "events", "experiment_versions", "experiments", "sites")
+TABLES = (
+    "outbox",
+    "processed_messages",
+    "dead_letters",
+    "threads",
+    "tasks",
+    "projects",
+    "messages",
+    "findings",
+    "snapshots",
+    "events",
+    "experiment_versions",
+    "experiments",
+    "sites",
+)
 
 
 @pytest.fixture(scope="session")

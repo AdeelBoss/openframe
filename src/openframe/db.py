@@ -153,6 +153,108 @@ class MessageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+# ---- Milestone 3: orchestration and reliable delivery ----------------------------------------------
+
+
+class Outbox(Base):
+    """Transactional outbox. A message and its outbox rows are written in one transaction; the relay
+    then delivers each row to its destination's Redis stream and marks it published. Postgres is the
+    record; Redis only delivers."""
+
+    __tablename__ = "outbox"
+    __table_args__ = (Index("outbox_unpublished", "id", postgresql_where="published_at IS NULL"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"))
+    destination: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Processed(Base):
+    """Which consumer has handled which message. Written in the same transaction as the consumer's
+    work, so at-least-once delivery never applies a message twice."""
+
+    __tablename__ = "processed_messages"
+
+    consumer: Mapped[str] = mapped_column(String(32), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeadLetter(Base):
+    """Stream entries a consumer refused (not in the catalog, wrong destination) or kept failing on."""
+
+    __tablename__ = "dead_letters"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    consumer: Mapped[str] = mapped_column(String(32))
+    stream_id: Mapped[str] = mapped_column(String(64))
+    raw: Mapped[dict] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Project(Base):
+    """One optimization project. Its state changes only through the Orchestrator."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    site_id: Mapped[str] = mapped_column(String(64))
+    start_url: Mapped[str] = mapped_column(Text)
+    goal_metric: Mapped[str] = mapped_column(String(128))
+    state: Mapped[str] = mapped_column(String(32))
+    #: The task whose results the Orchestrator is waiting for. Results from any other task are ignored.
+    current_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_good_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Working memory: snapshot, finding statuses, hypotheses, variants, experiment, counters.
+    data: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    state_entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    __table_args__ = (Index("tasks_running_deadline", "deadline_at", postgresql_where="status = 'running'"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    kind: Mapped[str] = mapped_column(String(16))
+    agent: Mapped[str] = mapped_column(String(32))
+    #: running, completed, failed, timed_out, superseded
+    status: Mapped[str] = mapped_column(String(16))
+    attempt: Mapped[int] = mapped_column(Integer)
+    input_refs: Mapped[list] = mapped_column(JSONB)
+    deadline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Thread(Base):
+    """A bounded question between two agents, routed through the Orchestrator."""
+
+    __tablename__ = "threads"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    asker: Mapped[str] = mapped_column(String(32))
+    answerer: Mapped[str] = mapped_column(String(32))
+    refs: Mapped[list] = mapped_column(JSONB)
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+    #: open, answered, refused
+    status: Mapped[str] = mapped_column(String(16))
+    #: [{round, question, answer, ask_message_id, answer_message_id}]
+    exchanges: Mapped[list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 def make_engine(url: str) -> Engine:
     return create_engine(url, pool_pre_ping=True)
 

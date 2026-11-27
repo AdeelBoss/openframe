@@ -1,0 +1,234 @@
+"""Stand-in agents with scripted behavior. They emit real catalog events through the real runtime,
+so everything around them (bus, Orchestrator, validator) is the production code."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+from dataclasses import dataclass, field
+
+from openframe.agents.auditor import AuditInput, Rejection
+from openframe.agents.runtime import AgentError, TaskContext
+from openframe.agents.strategist import Question, StrategyInput, StrategyResult
+from openframe.browser.crawler import CrawlResult, ScreenshotData
+from openframe.schemas.events import Envelope
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d494844520000000100000001080600000000")
+HTML = """<html><body><section class="hero"><h1 id="headline">Coffee</h1>
+<a class="btn" id="a">Shop</a><a class="btn" id="b">Subscribe</a><a class="btn" id="c">Cafés</a></section></body></html>"""
+
+
+def crawl_result(url: str = "https://shop.example.com/") -> CrawlResult:
+    return CrawlResult(
+        url=url,
+        final_url=url,
+        status=200,
+        html=HTML,
+        text="Coffee Shop Subscribe Cafés",
+        metrics={"cta_size_ratio": 1.08, "above_fold_cta_count": 3},
+        elements={"desktop": [], "mobile": []},
+        screenshots=[
+            ScreenshotData("desktop", "desktop", 1440, 900, PNG),
+            ScreenshotData("mobile", "mobile", 390, 844, PNG),
+        ],
+        blocked=[],
+        request_count=3,
+        duration_ms=500,
+    )
+
+
+def finding(fid: str, *, invented: bool = False) -> dict:
+    return {
+        "id": fid,
+        "category": "conversion",
+        "priority": "high",
+        "page_url": "https://shop.example.com/",
+        "observation": "Hero contains 3 buttons with similar visual weight",
+        "evidence": (
+            [{"type": "dom", "selector": "#hero-video", "expected_count": 1}]
+            if invented
+            else [
+                {"type": "dom", "selector": "section.hero a.btn", "expected_count": 3},
+                {"type": "metric", "name": "cta_size_ratio", "value": 1.08},
+            ]
+        ),
+        "inference": "Visitors face competing choices before the value is clear",
+        "heuristic": "single_primary_action",
+        "proposed_change": "Keep one primary button and style the others as links",
+        "predicted_effect": {"metric": "primary_cta_ctr", "direction": "up"},
+    }
+
+
+class FakeCrawler:
+    """Fails ``failures`` times (retryable unless ``blocked``), then returns a fixed page."""
+
+    def __init__(self, failures: int = 0, blocked: bool = False) -> None:
+        self.failures = failures
+        self.blocked = blocked
+        self.calls = 0
+
+    async def crawl(self, url: str) -> CrawlResult:
+        from openframe.browser.crawler import CrawlError
+
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise CrawlError("blocked" if self.blocked else "navigation", "scripted failure")
+        return crawl_result(url)
+
+
+@dataclass
+class FakeAuditor:
+    first: list[dict] = field(default_factory=lambda: [finding("f_1"), finding("f_2", invented=True)])
+    revised: list[dict] = field(default_factory=list)
+    answers: list[str] = field(default_factory=list)
+    revise_calls: int = 0
+    questions: list[str] = field(default_factory=list)
+
+    async def propose(self, audit: AuditInput) -> list[dict]:
+        return self.first
+
+    async def revise(self, audit: AuditInput, rejections: list[Rejection]) -> list[dict]:
+        self.revise_calls += 1
+        return self.revised
+
+    async def answer(self, audit: AuditInput, question: str, findings: list[dict]) -> str:
+        self.questions.append(question)
+        return (
+            self.answers.pop(0) if self.answers else "The selector section.hero a.btn matches 3 elements of equal size."
+        )
+
+
+class FakeStrategist:
+    """Returns scripted results in order; afterwards, one hypothesis per verified finding."""
+
+    def __init__(self, script: list[StrategyResult] | None = None) -> None:
+        self.script = list(script or [])
+        self.inputs: list[StrategyInput] = []
+
+    async def plan(self, data: StrategyInput) -> StrategyResult:
+        self.inputs.append(data)
+        if self.script:
+            return self.script.pop(0)
+        ids = [f["finding"]["id"] for f in data.findings]
+        return StrategyResult(
+            hypotheses=[
+                {
+                    "finding_ids": ids[:1],
+                    "statement": "One primary button lifts clicks on it",
+                    "predicted_effect": {"metric": "primary_cta_ctr", "direction": "up"},
+                    "ice": {"impact": 8, "confidence": 6, "ease": 9},
+                },
+                {
+                    "finding_ids": ids[:1],
+                    "statement": "Shorter headline lifts clicks",
+                    "predicted_effect": {"metric": "primary_cta_ctr", "direction": "up"},
+                    "ice": {"impact": 4, "confidence": 4, "ease": 9},
+                },
+            ]
+        )
+
+
+def ask(question: str = "Does f_1 still hold on mobile?", thread_id: str | None = None) -> StrategyResult:
+    return StrategyResult(
+        question=Question(kind="challenge_finding", ask="auditor", question=question, refs=["f_1"], thread_id=thread_id)
+    )
+
+
+@dataclass
+class ScriptedAgent:
+    """A generic agent for the roles not built yet. ``failures``: AgentErrors to raise first."""
+
+    actor: str
+    failures: list[AgentError] = field(default_factory=list)
+    hang_seconds: float = 0
+    qa_failures: int = 0
+    invalid_output: int = 0
+    calls: int = 0
+
+    async def perform(self, ctx: TaskContext) -> list[Envelope]:
+        self.calls += 1
+        if self.hang_seconds:
+            await asyncio.sleep(self.hang_seconds)
+        if self.failures:
+            raise self.failures.pop(0)
+        if self.invalid_output > 0:
+            self.invalid_output -= 1
+            return [
+                ctx.emit("variant.built", {"variant_id": "v", "hypothesis_id": "h", "revision": 0, "ops": []})
+            ]  # ops can't be empty
+        if self.actor == "builder":
+            (hid,) = ctx.input_refs
+            vid = f"var_{secrets.token_hex(3)}"
+            ctx.result_refs = [vid]
+            op = {"op": "setText", "selector": "#a", "text": "Shop this month's beans"}
+            return [
+                ctx.emit(
+                    "variant.built",
+                    {"variant_id": vid, "hypothesis_id": hid, "revision": 0, "ops": [op]},
+                    correlation=hid,
+                )
+            ]
+        if self.actor == "qa_guard":
+            screens = {"desktop": "shot_d", "mobile": "shot_m"}
+            out = []
+            for vid in ctx.input_refs:
+                if self.qa_failures > 0:
+                    out.append(
+                        ctx.emit(
+                            "qa.failed",
+                            {
+                                "variant_id": vid,
+                                "screenshots": screens,
+                                "checks": [],
+                                "reasons": ["Button overlaps the price at 390px"],
+                            },
+                            correlation=vid,
+                        )
+                    )
+                else:
+                    out.append(
+                        ctx.emit(
+                            "qa.passed", {"variant_id": vid, "screenshots": screens, "checks": []}, correlation=vid
+                        )
+                    )
+            self.qa_failures -= 1
+            return out
+        if self.actor == "launcher":
+            return [
+                ctx.emit(
+                    "experiment.published",
+                    {"experiment_id": "exp_hero", "mode": "real", "config_version": 1, "epoch": 1},
+                )
+            ]
+        if self.actor == "analyst":
+            return [
+                ctx.emit(
+                    "experiment.concluded",
+                    {
+                        "experiment_id": "exp_hero",
+                        "outcome": "winner",
+                        "stop_rule": "p_beat_control",
+                        "summary": "B beat control.",
+                    },
+                )
+            ]
+        if self.actor == "librarian":
+            return [
+                ctx.emit(
+                    "learning.saved",
+                    {
+                        "lesson_id": "les_1",
+                        "heuristic": "single_primary_action",
+                        "page_type": "home",
+                        "effect": "+8% clicks",
+                        "experiment_id": "exp_hero",
+                    },
+                )
+            ]
+        raise AgentError("tool_error", f"no script for {self.actor}", retryable=False)
+
+
+def downstream(**overrides: ScriptedAgent) -> list[ScriptedAgent]:
+    agents = {name: ScriptedAgent(name) for name in ("builder", "qa_guard", "launcher", "analyst", "librarian")}
+    agents.update(overrides)
+    return list(agents.values())

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenFrame Agent Room</title>
+<style>
+  :root { --bg:#f5f6fa; --panel:#fff; --fg:#181b26; --muted:#5d6276; --line:#dfe2eb; --accent:#2f55d4; --ok:#1d7a4f; --warn:#b4580f; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#11131b; --panel:#191c27; --fg:#e8eaf2; --muted:#9a9fb5; --line:#2c3040; --accent:#8ea6ff; --ok:#5fd39b; --warn:#f0a25c; --bad:#ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui, "Segoe UI", sans-serif; }
+  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  .muted { color:var(--muted); }
+  form { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+  input { padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--fg); min-width:220px; }
+  button { padding:8px 14px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
+  .state { display:flex; flex-wrap:wrap; gap:16px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+  .pill { font:600 12px ui-monospace, Consolas, monospace; padding:3px 10px; border-radius:99px; background:var(--line); }
+  .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; margin-top:16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.type { font-family: ui-monospace, Consolas, monospace; white-space:nowrap; }
+  td.who { white-space:nowrap; }
+  .tablebox { overflow-x:auto; }
+  .decision td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .failed td.type { color:var(--bad); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Agent room</h1>
+  <p class="muted">Every message the agents sent for one project, in order. Updates every 2 seconds.</p>
+  <form id="f">
+    <input id="project" placeholder="Project ID (prj_...)" required>
+    <input id="token" type="password" placeholder="Admin token" required>
+    <button>Show</button>
+  </form>
+  <div id="state" class="state" hidden></div>
+  <div class="tablebox"><table id="log" hidden>
+    <thead><tr><th>Time</th><th>From → to</th><th>Event</th><th>Detail</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+</div>
+<script>
+(function () {
+  var f = document.getElementById("f"), pid = document.getElementById("project"), tok = document.getElementById("token");
+  try { tok.value = sessionStorage.getItem("of_token") || ""; } catch (e) {}
+  if (location.hash.length > 1) pid.value = location.hash.slice(1);
+  var timer = null;
+
+  function text(el, value) { el.textContent = value; return el; }
+  function detail(m) {
+    var p = m.payload;
+    switch (m.type) {
+      case "task.assigned": return p.kind + " (attempt " + p.attempt + ")" + (p.input_refs.length ? " · " + p.input_refs.join(", ") : "");
+      case "task.completed": return p.kind + (p.summary ? " · " + p.summary : "");
+      case "task.failed": return p.error_kind + (p.retryable ? " (retryable)" : "") + " · " + p.detail;
+      case "site.crawled": return p.url + " · " + p.screenshots.length + " screenshots";
+      case "finding.proposed": return p.finding.id + " · " + p.finding.observation;
+      case "finding.verified": return p.finding_id + " · interpretation " + p.confidence.interpretation;
+      case "finding.rejected": return p.finding_id + " · " + p.reasons.join("; ");
+      case "hypothesis.proposed": return p.hypothesis_id + " · " + p.statement;
+      case "question.asked": return "→ " + p.ask + " (" + p.kind + ", round " + p.round + ") · " + p.question;
+      case "question.answered": return p.answer;
+      case "decision.recorded": return p.decision + " · " + p.reason;
+      default: return JSON.stringify(p).slice(0, 200);
+    }
+  }
+  async function load() {
+    var headers = { Authorization: "Bearer " + tok.value };
+    try {
+      var [proj, msgs] = await Promise.all([
+        fetch("/v1/projects/" + encodeURIComponent(pid.value), { headers: headers }).then(function (r) { return r.json(); }),
+        fetch("/v1/projects/" + encodeURIComponent(pid.value) + "/messages", { headers: headers }).then(function (r) { return r.json(); }),
+      ]);
+    } catch (e) { return; }
+    var st = document.getElementById("state");
+    st.hidden = false;
+    st.replaceChildren();
+    if (proj.state) {
+      var cls = { LEARNING_SAVED: "ok", FAILED: "bad", CANCELLED: "bad", AWAITING_APPROVAL: "warn" }[proj.state] || "";
+      var pill = text(document.createElement("span"), proj.state); pill.className = "pill " + cls;
+      st.append(pill, text(document.createElement("span"), proj.start_url));
+      if (proj.failure_reason) st.append(text(document.createElement("span"), "Reason: " + proj.failure_reason));
+      if (proj.data && proj.data.waiting_for) st.append(text(document.createElement("span"), "Waiting for " + proj.data.waiting_for));
+    } else {
+      st.append(text(document.createElement("span"), proj.detail || "Project not found yet."));
+    }
+    var table = document.getElementById("log"), body = table.querySelector("tbody");
+    table.hidden = false;
+    body.replaceChildren();
+    (msgs.messages || []).forEach(function (m) {
+      var tr = document.createElement("tr");
+      if (m.type === "decision.recorded") tr.className = "decision";
+      if (m.type === "task.failed") tr.className = "failed";
+      var t = text(document.createElement("td"), new Date(m.created_at).toLocaleTimeString());
+      var who = text(document.createElement("td"), m.producer + " → " + (m.to || "all")); who.className = "who";
+      var ty = text(document.createElement("td"), m.type); ty.className = "type";
+      tr.append(t, who, ty, text(document.createElement("td"), detail(m)));
+      body.append(tr);
+    });
+  }
+  f.addEventListener("submit", function (e) {
+    e.preventDefault();
+    try { sessionStorage.setItem("of_token", tok.value); } catch (err) {}
+    location.hash = pid.value;
+    clearInterval(timer);
+    load();
+    timer = setInterval(load, 2000);
+  });
+})();
+</script>
+</body>
+</html>

@@ -66,12 +66,13 @@ def test_questions_are_bounded_to_two_rounds() -> None:
     base = {
         "thread_id": "t_1",
         "kind": "request_evidence",
+        "ask": "auditor",
         "question": "Show the mobile screenshot behind f_1.",
         "refs": ["f_1"],
     }
-    envelope(type="question.asked", producer="strategist", to="auditor", payload={**base, "round": 2})
+    envelope(type="question.asked", producer="strategist", to="orchestrator", payload={**base, "round": 2})
     with pytest.raises(ValidationError):
-        envelope(type="question.asked", producer="strategist", to="auditor", payload={**base, "round": 3})
+        envelope(type="question.asked", producer="strategist", to="orchestrator", payload={**base, "round": 3})
 
 
 def test_rejects_addressing_an_event_to_an_actor_that_does_not_consume_it() -> None:

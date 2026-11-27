@@ -15,9 +15,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select
 
-from openframe.db import ExperimentRow, make_engine, make_sessionmaker
+from openframe.bus import publish
+from openframe.db import ExperimentRow, MessageRow, Project, Task, Thread, make_engine, make_sessionmaker
 from openframe.demo import seed_demo
+from openframe.schemas.events import Envelope
 from openframe.settings import PACKAGE_DIR, Settings
 from openframe.store import CollectedEvent, ScanStore, Store, StoreError
 
@@ -51,6 +54,26 @@ class SiteIn(_Strict):
     id: str | None = None
     name: str
     origins: list[str]
+
+
+class ProjectIn(_Strict):
+    site_id: str
+    start_url: Annotated[str, Field(min_length=1, max_length=2000)]
+    goal_metric: Annotated[str, Field(min_length=1, max_length=128)]
+    constraints: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=20)
+
+
+class ReasonIn(_Strict):
+    reason: Annotated[str, Field(min_length=1, max_length=2000)] = "Cancelled by a user."
+
+
+class NoteIn(_Strict):
+    note: Annotated[str, Field(max_length=2000)] = ""
+
+
+class ApprovalIn(_Strict):
+    variant_ids: Annotated[list[str], Field(min_length=1, max_length=3)]
+    note: Annotated[str, Field(max_length=2000)] = ""
 
 
 class StatusIn(_Strict):
@@ -206,6 +229,141 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_site(site)
         return {"site": site, "experiments": store.results(site)}
 
+    # ---- projects: every change goes to the Orchestrator as a catalog event -------------------------
+
+    def send(project_id: str, type_: str, payload: dict) -> str:
+        env = Envelope.model_validate(
+            {
+                "type": type_,
+                "producer": "api",
+                "to": "orchestrator",
+                "project_id": project_id,
+                "correlation_id": project_id,
+                "payload": payload,
+            }
+        )
+        with store.sessions.begin() as session:
+            publish(session, env)
+        return env.id
+
+    def require_project(project_id: str) -> Project:
+        with store.sessions() as session:
+            project = session.get(Project, project_id)
+        if project is None:
+            raise HTTPException(404, "unknown project (it appears once the worker has processed project.created)")
+        return project
+
+    async def body_as(model: type[BaseModel], request: Request) -> BaseModel:
+        raw = await request.body()
+        try:
+            return model.model_validate(json.loads(raw) if raw else {})
+        except (ValueError, ValidationError) as exc:
+            detail = "; ".join(_issues(exc)) if isinstance(exc, ValidationError) else "body must be JSON"
+            raise HTTPException(400, detail) from None
+
+    @app.post("/v1/projects", status_code=202, dependencies=[Depends(require_admin)])
+    async def create_project(request: Request) -> dict:
+        data = await body_as(ProjectIn, request)
+        assert isinstance(data, ProjectIn)
+        require_site(data.site_id)
+        project_id = f"prj_{secrets.token_hex(8)}"
+        message_id = send(project_id, "project.created", data.model_dump())
+        return {"id": project_id, "message_id": message_id}
+
+    @app.get("/v1/projects/{project_id}", dependencies=[Depends(require_admin)])
+    def get_project(project_id: str) -> dict:
+        project = require_project(project_id)
+        with store.sessions() as session:
+            tasks = session.scalars(select(Task).where(Task.project_id == project_id).order_by(Task.created_at)).all()
+            threads = session.scalars(
+                select(Thread).where(Thread.project_id == project_id).order_by(Thread.created_at)
+            ).all()
+            return {
+                "id": project.id,
+                "site_id": project.site_id,
+                "start_url": project.start_url,
+                "state": project.state,
+                "last_good_state": project.last_good_state,
+                "failure_reason": project.failure_reason,
+                "current_task_id": project.current_task_id,
+                "data": project.data,
+                "tasks": [
+                    {
+                        "id": t.id,
+                        "kind": t.kind,
+                        "agent": t.agent,
+                        "status": t.status,
+                        "attempt": t.attempt,
+                        "error": t.error,
+                    }
+                    for t in tasks
+                ],
+                "threads": [
+                    {
+                        "id": t.id,
+                        "kind": t.kind,
+                        "asker": t.asker,
+                        "answerer": t.answerer,
+                        "rounds": t.rounds,
+                        "status": t.status,
+                        "exchanges": t.exchanges,
+                    }
+                    for t in threads
+                ],
+            }
+
+    @app.get("/v1/projects/{project_id}/messages", dependencies=[Depends(require_admin)])
+    def project_messages(project_id: str) -> dict:
+        """The agent room: every catalog event of the project, in order."""
+        with store.sessions() as session:
+            rows = session.scalars(
+                select(MessageRow).where(MessageRow.project_id == project_id).order_by(MessageRow.created_at)
+            ).all()
+            return {
+                "project_id": project_id,
+                "messages": [
+                    {
+                        "id": m.id,
+                        "type": m.type,
+                        "producer": m.producer,
+                        "to": m.to,
+                        "task_id": m.task_id,
+                        "correlation_id": m.correlation_id,
+                        "payload": m.payload,
+                        "created_at": m.created_at.isoformat(),
+                    }
+                    for m in rows
+                ],
+            }
+
+    @app.post("/v1/projects/{project_id}/cancel", status_code=202, dependencies=[Depends(require_admin)])
+    async def cancel_project(project_id: str, request: Request) -> dict:
+        require_project(project_id)
+        data = await body_as(ReasonIn, request)
+        return {"message_id": send(project_id, "project.cancelled", data.model_dump())}
+
+    @app.post("/v1/projects/{project_id}/resume", status_code=202, dependencies=[Depends(require_admin)])
+    async def resume_project(project_id: str, request: Request) -> dict:
+        require_project(project_id)
+        data = await body_as(NoteIn, request)
+        return {"message_id": send(project_id, "project.resumed", data.model_dump())}
+
+    @app.post("/v1/projects/{project_id}/approve", status_code=202, dependencies=[Depends(require_admin)])
+    async def approve(project_id: str, request: Request) -> dict:
+        require_project(project_id)
+        data = await body_as(ApprovalIn, request)
+        assert isinstance(data, ApprovalIn)
+        payload = {"variant_ids": data.variant_ids, "decided_by": "admin", "note": data.note}
+        return {"message_id": send(project_id, "approval.granted", payload)}
+
+    @app.post("/v1/projects/{project_id}/deny", status_code=202, dependencies=[Depends(require_admin)])
+    async def deny(project_id: str, request: Request) -> dict:
+        require_project(project_id)
+        data = await body_as(ApprovalIn, request)
+        assert isinstance(data, ApprovalIn)
+        payload = {"variant_ids": data.variant_ids, "decided_by": "admin", "note": data.note}
+        return {"message_id": send(project_id, "approval.denied", payload)}
+
     @app.get("/v1/snapshots/{snapshot_id}", dependencies=[Depends(require_admin)])
     def snapshot(snapshot_id: str) -> dict:
         snap = scans.snapshot(snapshot_id)
@@ -254,5 +412,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def root() -> str:
         return "OpenFrame API is running. Demo store: /demo/  Snippet: /of.js\n"
 
+    app.mount("/room", StaticFiles(directory=PACKAGE_DIR / "static" / "room", html=True), name="room")
     app.mount("/demo", StaticFiles(directory=PACKAGE_DIR / "static" / "demo", html=True), name="demo")
     return app

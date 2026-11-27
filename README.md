@@ -11,7 +11,7 @@ Blueprint: architecture, event catalog, state machine and milestones are in the 
 |---|---|
 | 1. Live snippet foundation | **Passing** — 17 browser tests |
 | 2. Website intelligence (Scout, Auditor, validator) | **Passing** — 14 tests; the real-Claude audit test runs once `ANTHROPIC_API_KEY` is set |
-| 3. Agent collaboration (Redis Streams + outbox, state machine) | Not started |
+| 3. Agent collaboration (Redis Streams + outbox, state machine) | **Passing** — 25 tests against Postgres and Redis |
 | 4. Builder and QA | Not started |
 | 5. Approval and experiments (fixed split) | Partly: publish, pause, versioned attribution |
 | 6. Competition demo (simulator, Analyst, Librarian) | Not started |
@@ -33,6 +33,10 @@ Redis Streams, Playwright, pytest. The snippet is dependency-free JavaScript.
 | `src/openframe/browser/` | The Scout's crawler, its in-page measurements, and the browser container's API |
 | `src/openframe/agents/auditor.py` | The Auditor (Claude) |
 | `src/openframe/pipeline/scan.py` | Scout -> Auditor -> validator, with one revision round |
+| `src/openframe/bus.py` | Transactional outbox, Redis Streams relay, deduplicating inboxes |
+| `src/openframe/orchestrator.py` | The project state machine |
+| `src/openframe/agents/runtime.py`, `team.py` | How agents run tasks; Scout, Auditor, Strategist, validator |
+| `src/openframe/worker.py` | One process: relay, Orchestrator, sweeper, validator, agents |
 | `src/openframe/api/app.py` | HTTP API |
 | `src/openframe/store.py`, `db.py` | Data access and tables; migrations in `migrations/` |
 | `tests/unit`, `tests/acceptance` | Unit tests; milestone acceptance tests in a real browser |
@@ -57,7 +61,7 @@ Or everything in containers: `docker compose up -d --build`.
 Tests (they use the separate `openframe_test` database):
 
 ```sh
-uv run pytest                  # unit tests
+uv run pytest                  # unit and integration tests (Postgres and Redis must be running)
 uv run pytest -m acceptance    # Milestone 1 and 2 gates in a real browser (installed Edge on Windows)
 OPENFRAME_TEST_BROWSER_URL=http://127.0.0.1:4100 uv run pytest -m acceptance   # also checks the browser container
 uv run ruff check src tests && uv run mypy src --ignore-missing-imports
@@ -68,6 +72,30 @@ After changing the allowlists in `ops.py`, run `uv run python -m openframe.tools
 Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis containers. Override
 them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
 `OPENFRAME_PUBLIC_URL` for anything other than local development.
+
+## Run a project (Milestone 3)
+
+```sh
+docker compose up -d --build          # postgres, redis, api, browser, worker
+export ANTHROPIC_API_KEY=...           # before starting the worker, for the Auditor and Strategist
+curl -X POST localhost:4000/v1/sites -H "Authorization: Bearer dev-token" -d '{"name":"Shop","origins":["https://shop.example.com"]}'
+curl -X POST localhost:4000/v1/projects -H "Authorization: Bearer dev-token"      -d '{"site_id":"site_...","start_url":"https://shop.example.com/","goal_metric":"checkout_starts"}'
+```
+
+Watch it at http://localhost:4000/room/ (project ID and admin token), or `GET /v1/projects/{id}` and
+`/v1/projects/{id}/messages`. Approve, deny, cancel and resume with `POST /v1/projects/{id}/approve`,
+`/deny`, `/cancel`, `/resume`. Agents that aren't built yet (Builder onward) park the project with a
+recorded reason; `resume` continues once they run.
+
+How it stays reliable:
+- every message is a catalog event, written with its outbox rows in one transaction; the relay
+  delivers them to Redis Streams, and `Relay.replay()` re-sends anything unprocessed after Redis data loss;
+- each consumer records processed message IDs in the same transaction as its work, so duplicates are no-ops;
+- a result counts only if it comes from the project's current task in the expected state;
+- every task has a deadline, failures and timeouts are retried up to 3 attempts, then FAILED with the
+  reason and last good state;
+- questions between agents go through the Orchestrator: at most 2 rounds per thread and 5 threads per
+  round, and each answer is recorded as a decision citing both messages.
 
 ## Scan a page (Milestone 2)
 
