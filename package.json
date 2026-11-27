@@ -1,0 +1,24 @@
+{
+  "name": "openframe",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node apps/server/src/server.ts",
+    "dev": "node --watch apps/server/src/server.ts",
+    "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "test:m1": "node --test --test-concurrency=1 tests/acceptance/milestone1.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "playwright": "^1.65.1",
+    "typescript": "^7.0.2"
+  }
+}
