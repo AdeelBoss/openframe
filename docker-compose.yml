@@ -6,8 +6,8 @@
 #   postgres  durable data           internal network only (port published for local dev)
 #   redis     message delivery       internal network only (port published for local dev)
 #   api       FastAPI                reaches postgres
-#   worker    orchestrator + agents  added in Milestone 2/3
-#   browser   isolated Playwright    added in Milestone 2
+#   browser   isolated Playwright    own network: no route to postgres or redis
+#   worker    orchestrator + agents  added in Milestone 3
 name: openframe
 
 services:
@@ -39,7 +39,7 @@ services:
       retries: 30
 
   api:
-    build: .
+    build: { context: ., target: api }
     # Runs migrations, then the API (see the Dockerfile CMD).
     environment:
       OPENFRAME_DATABASE_URL: postgresql+psycopg://openframe:openframe@postgres:5432/openframe
@@ -47,9 +47,32 @@ services:
       OPENFRAME_PUBLIC_URL: ${OPENFRAME_PUBLIC_URL:-http://localhost:4000}
       OPENFRAME_SEED_DEMO: "1"
     ports: ["127.0.0.1:4000:4000"]
+    volumes: [data:/data]
     depends_on:
       postgres: { condition: service_healthy }
+
+  # The Scout's browser. It treats every website as untrusted:
+  # - only on the "crawl" network, so it can't reach postgres, redis or the API by name;
+  # - no secrets except its own token; no database settings;
+  # - the URL policy refuses private, loopback and metadata addresses for every request.
+  # In production, add an egress firewall that drops private ranges (stops DNS rebinding).
+  browser:
+    build: { context: ., target: browser }
+    environment:
+      OPENFRAME_BROWSER_TOKEN: ${OPENFRAME_BROWSER_TOKEN:-dev-browser-token}
+    networks: [crawl]
+    # Published on localhost only, so local tools can use it during development.
+    ports: ["127.0.0.1:4100:4100"]
+    shm_size: 1gb
+    mem_limit: 2g
+    pids_limit: 512
+    read_only: true
+    tmpfs: [/tmp, /home/openframe]
+
+networks:
+  crawl: {}
 
 volumes:
   pgdata:
   redisdata:
+  data:

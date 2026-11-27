@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from openframe.db import ExperimentRow, make_engine, make_sessionmaker
 from openframe.demo import seed_demo
 from openframe.settings import PACKAGE_DIR, Settings
-from openframe.store import CollectedEvent, Store, StoreError
+from openframe.store import CollectedEvent, ScanStore, Store, StoreError
 
 MAX_BODY_BYTES = 64 * 1024
 
@@ -95,6 +95,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     app = FastAPI(title="OpenFrame", version="0.2.0")
     app.state.store = store
+    scans = ScanStore(store.sessions, settings.data_dir)
     limiter = RateLimiter(settings.collect_rate_limit_per_minute)
     app.add_middleware(
         CORSMiddleware,
@@ -204,6 +205,50 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def results(site: Annotated[str, Query()]) -> dict:
         require_site(site)
         return {"site": site, "experiments": store.results(site)}
+
+    @app.get("/v1/snapshots/{snapshot_id}", dependencies=[Depends(require_admin)])
+    def snapshot(snapshot_id: str) -> dict:
+        snap = scans.snapshot(snapshot_id)
+        if snap is None:
+            raise HTTPException(404, "unknown snapshot")
+        return {
+            "id": snap.id,
+            "url": snap.url,
+            "final_url": snap.final_url,
+            "status": snap.status,
+            "metrics": snap.metrics,
+            "screenshots": [{k: v for k, v in s.items() if k != "path"} for s in snap.screenshots],
+            "blocked": snap.blocked,
+            "findings": [
+                {
+                    "id": f.id,
+                    "attempt": f.attempt,
+                    "status": f.status,
+                    "finding": f.data,
+                    "confidence": f.confidence,
+                    "reasons": f.reasons,
+                }
+                for f in scans.findings(snapshot_id)
+            ],
+            "messages": [
+                {
+                    "type": m.type,
+                    "producer": m.producer,
+                    "to": m.to,
+                    "correlation_id": m.correlation_id,
+                    "created_at": m.created_at.isoformat(),
+                }
+                for m in scans.messages(f"scan_{snapshot_id}")
+            ],
+        }
+
+    @app.get("/v1/snapshots/{snapshot_id}/screenshots/{viewport}", dependencies=[Depends(require_admin)])
+    def screenshot(snapshot_id: str, viewport: Literal["desktop", "mobile"]) -> FileResponse:
+        snap = scans.snapshot(snapshot_id)
+        shot = next((s for s in (snap.screenshots if snap else []) if s["viewport"] == viewport), None)
+        if shot is None:
+            raise HTTPException(404, "unknown screenshot")
+        return FileResponse(shot["path"], media_type="image/png")
 
     @app.get("/", response_class=PlainTextResponse)
     def root() -> str:

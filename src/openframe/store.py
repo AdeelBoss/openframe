@@ -5,14 +5,19 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import sessionmaker
 
-from openframe.db import Event, ExperimentRow, ExperimentVersion, Site
+from openframe.db import Event, ExperimentRow, ExperimentVersion, FindingRow, MessageRow, Site, Snapshot
 from openframe.schemas.ops import Experiment, ExperimentStatus
+
+if TYPE_CHECKING:
+    from openframe.browser.crawler import CrawlResult
+    from openframe.schemas.events import Envelope
 
 
 class StoreError(Exception):
@@ -318,3 +323,111 @@ class Store:
                     }
                 )
         return out
+
+
+# ---- snapshots, findings and messages (Milestone 2) ------------------------------------------------
+
+
+class ScanStore:
+    """Storage for the Scout's snapshots, the validator's decisions and the agents' messages."""
+
+    def __init__(self, sessions: sessionmaker, data_dir: Path) -> None:
+        self.sessions = sessions
+        self.data_dir = data_dir
+
+    def save_snapshot(self, snapshot_id: str, crawl: CrawlResult, site_id: str | None = None) -> None:
+        folder = self.data_dir / "snapshots" / snapshot_id
+        folder.mkdir(parents=True, exist_ok=True)
+        shots = []
+        for shot in crawl.screenshots:
+            path = folder / f"{shot.viewport}.png"
+            path.write_bytes(shot.png)
+            shots.append(
+                {
+                    "id": shot.id,
+                    "viewport": shot.viewport,
+                    "width": shot.width,
+                    "height": shot.height,
+                    "path": str(path),
+                }
+            )
+        with self.sessions.begin() as s:
+            s.add(
+                Snapshot(
+                    id=snapshot_id,
+                    site_id=site_id,
+                    url=crawl.url,
+                    final_url=crawl.final_url,
+                    status=crawl.status,
+                    html=crawl.html,
+                    text=crawl.text,
+                    metrics=crawl.metrics,
+                    elements=crawl.elements,
+                    screenshots=shots,
+                    blocked=[{"url": b.url, "reason": b.reason} for b in crawl.blocked],
+                    request_count=crawl.request_count,
+                    duration_ms=crawl.duration_ms,
+                )
+            )
+
+    def save_finding(
+        self,
+        snapshot_id: str,
+        finding: dict,
+        *,
+        attempt: int,
+        status: str,
+        checks: list[dict],
+        reasons: list[str],
+        confidence: dict | None = None,
+    ) -> None:
+        with self.sessions.begin() as s:
+            s.add(
+                FindingRow(
+                    snapshot_id=snapshot_id,
+                    id=str(finding.get("id")),
+                    attempt=attempt,
+                    status=status,
+                    data=finding,
+                    confidence=confidence,
+                    checks=checks,
+                    reasons=reasons,
+                )
+            )
+
+    def save_messages(self, envelopes: list[Envelope]) -> None:
+        with self.sessions.begin() as s:
+            for env in envelopes:
+                s.add(
+                    MessageRow(
+                        id=env.id,
+                        type=env.type,
+                        producer=env.producer,
+                        to=env.to,
+                        project_id=env.project_id,
+                        task_id=env.task_id,
+                        correlation_id=env.correlation_id,
+                        payload=env.payload,
+                        created_at=env.created_at,
+                    )
+                )
+
+    def snapshot(self, snapshot_id: str) -> Snapshot | None:
+        with self.sessions() as s:
+            return s.get(Snapshot, snapshot_id)
+
+    def findings(self, snapshot_id: str) -> list[FindingRow]:
+        with self.sessions() as s:
+            return list(
+                s.scalars(
+                    select(FindingRow)
+                    .where(FindingRow.snapshot_id == snapshot_id)
+                    .order_by(FindingRow.id, FindingRow.attempt)
+                )
+            )
+
+    def messages(self, project_id: str) -> list[MessageRow]:
+        with self.sessions() as s:
+            return list(
+                s.scalars(select(MessageRow).where(MessageRow.project_id == project_id).order_by(MessageRow.created_at))
+            )

@@ -24,12 +24,15 @@
  *                            changes, for at most 300 ms. Off by default until measured.
  * Preview a variant without recording data: ?of_force=<experimentId>:<variantId>
  * Turn tracking off (e.g. before consent): window.openframeConsent = false
+ * Turn OpenFrame off entirely on a page (no variants, no events): window.openframeDisabled = true
  */
 (function () {
   "use strict";
   var script = document.currentScript;
   var site = script && script.getAttribute("data-site");
-  if (!site || window.OpenFrame) return;
+  // OpenFrame's own crawler sets openframeDisabled, so audits always see the original page and
+  // bots never count as visitors.
+  if (!site || window.OpenFrame || window.openframeDisabled === true) return;
 
   // Generated from openframe/schemas/ops.py. Checked by tests/unit/test_snippet_sync.py.
   var RULES = /*rules:start*/{"attrs":["href","title","aria-label","alt","class"],"styleProps":["color","background-color","font-size","font-weight","font-style","line-height","letter-spacing","text-align","text-decoration","text-transform","padding","padding-top","padding-right","padding-bottom","padding-left","margin","margin-top","margin-right","margin-bottom","margin-left","border","border-color","border-width","border-style","border-radius","box-shadow","max-width"],"tags":["span","p","strong","em","small","b","i","a","button","div","li","h2","h3","h4"],"safeHref":"^(\\/(?!\\/)|#|\\?|https:\\/\\/)[^\\s\\u0000-\\u001f]*$","safeClass":"^[a-zA-Z0-9_ -]{0,200}$","safeCss":"^(?!.*!)(?:[#a-zA-Z0-9.,%\\s-]|(?:rgba?|hsla?)\\([0-9.,%\\s]+\\))+$"}/*rules:end*/;

@@ -21,6 +21,10 @@ class Settings:
     snippet_path: Path = field(
         default_factory=lambda: Path(os.environ.get("OPENFRAME_SNIPPET_PATH", REPO_DIR / "snippet" / "of.js"))
     )
+    #: Screenshots and other files. In Docker this is a volume.
+    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("OPENFRAME_DATA_DIR", REPO_DIR / "data")))
+    #: Browser channel for local crawling, e.g. "msedge" on Windows. Empty means bundled Chromium.
+    browser_channel: str | None = field(default_factory=lambda: os.environ.get("OPENFRAME_BROWSER_CHANNEL") or None)
     #: An exposure counts if its config version was live when it arrived, or ended at most this long
     #: before. Covers the snippet's 60 s config cache plus event flush delay.
     exposure_grace_seconds: int = 120

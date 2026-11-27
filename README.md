@@ -9,8 +9,8 @@ Blueprint: architecture, event catalog, state machine and milestones are in the 
 
 | Milestone | State |
 |---|---|
-| 1. Live snippet foundation | **Passing** — `uv run pytest -m acceptance` (17 browser tests) |
-| 2. Website intelligence (Scout, Auditor, validator) | Validator and event catalog done; Scout next |
+| 1. Live snippet foundation | **Passing** — 17 browser tests |
+| 2. Website intelligence (Scout, Auditor, validator) | **Passing** — 14 tests; the real-Claude audit test runs once `ANTHROPIC_API_KEY` is set |
 | 3. Agent collaboration (Redis Streams + outbox, state machine) | Not started |
 | 4. Builder and QA | Not started |
 | 5. Approval and experiments (fixed split) | Partly: publish, pause, versioned attribution |
@@ -29,6 +29,10 @@ Redis Streams, Playwright, pytest. The snippet is dependency-free JavaScript.
 | `src/openframe/schemas/ops.py` | Allowed page changes and experiments |
 | `src/openframe/schemas/evidence.py` | Findings and the evidence validator |
 | `src/openframe/schemas/events.py` | The event catalog: every message allowed on the bus |
+| `src/openframe/security/urls.py` | URL policy: SSRF protection for every crawler request |
+| `src/openframe/browser/` | The Scout's crawler, its in-page measurements, and the browser container's API |
+| `src/openframe/agents/auditor.py` | The Auditor (Claude) |
+| `src/openframe/pipeline/scan.py` | Scout -> Auditor -> validator, with one revision round |
 | `src/openframe/api/app.py` | HTTP API |
 | `src/openframe/store.py`, `db.py` | Data access and tables; migrations in `migrations/` |
 | `tests/unit`, `tests/acceptance` | Unit tests; milestone acceptance tests in a real browser |
@@ -54,7 +58,8 @@ Tests (they use the separate `openframe_test` database):
 
 ```sh
 uv run pytest                  # unit tests
-uv run pytest -m acceptance    # Milestone 1 gate in a real browser (installed Edge on Windows)
+uv run pytest -m acceptance    # Milestone 1 and 2 gates in a real browser (installed Edge on Windows)
+OPENFRAME_TEST_BROWSER_URL=http://127.0.0.1:4100 uv run pytest -m acceptance   # also checks the browser container
 uv run ruff check src tests && uv run mypy src --ignore-missing-imports
 ```
 
@@ -63,6 +68,25 @@ After changing the allowlists in `ops.py`, run `uv run python -m openframe.tools
 Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis containers. Override
 them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
 `OPENFRAME_PUBLIC_URL` for anything other than local development.
+
+## Scan a page (Milestone 2)
+
+```sh
+export ANTHROPIC_API_KEY=...            # the Auditor runs on claude-opus-5-5
+OPENFRAME_BROWSER_CHANNEL=msedge uv run python -m openframe.tools.scan https://example.com
+uv run python -m openframe.tools.scan http://localhost:4000/demo/ --allow-host localhost:4000
+uv run python -m openframe.tools.scan https://example.com --browser-url http://127.0.0.1:4100   # isolated container
+```
+
+It prints the agent room (every catalog event), the verified findings with their evidence checks and
+per-layer confidence, and the dropped findings with reasons. Snapshots, screenshots, findings and
+messages are stored; `GET /v1/snapshots/{id}` returns them.
+
+The crawler checks every request, including each redirect hop, against the URL policy: http(s) on
+standard ports only, no credentials, and only public addresses (no loopback, private, link-local or
+metadata ranges, in any numeric or IPv6 form). It never triggers the OpenFrame snippet
+(`window.openframeDisabled`) and never counts as a visitor. In Docker it runs in the `browser`
+container, on its own network, with no database access or secrets.
 
 ## Install on a site
 

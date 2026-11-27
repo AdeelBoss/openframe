@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.14.0",
     "fastapi>=0.165.0",
+    "playwright>=1.65.2",
     "psycopg[binary]>=3.2",
     "pydantic>=2.9",
     "redis>=8.2.0",
@@ -35,7 +37,6 @@ target-version = "py313"
 dev = [
     "httpx2>=2.16.2",
     "mypy>=2.4.1",
-    "playwright>=1.65.2",
     "pytest>=9.2.0",
     "pytest-playwright>=0.10.0",
     "ruff>=0.17.6",
