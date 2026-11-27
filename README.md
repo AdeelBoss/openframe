@@ -1,47 +1,68 @@
 # OpenFrame
 
-A multi-agent AI conversion-optimization system. Agents audit a website, propose
-evidence-backed changes, build variants, and run A/B tests on the live site through
-a single script tag.
+A multi-agent AI conversion-optimization system. Agents audit a website, propose evidence-backed
+changes, build variants, and run A/B tests on the live site through a single script tag.
+
+Blueprint: architecture, event catalog, state machine and milestones are in the project blueprint.
 
 ## Status
 
 | Milestone | State |
 |---|---|
-| 1. Live snippet foundation | **Passing** — `npm run test:m1` (14 browser acceptance tests) |
-| 2. Website intelligence (Scout, Auditor, validator) | Validator done; Scout and Auditor next |
-| 3. Agent collaboration (Postgres + Redis Streams + outbox) | Not started |
+| 1. Live snippet foundation | **Passing** — `uv run pytest -m acceptance` (17 browser tests) |
+| 2. Website intelligence (Scout, Auditor, validator) | Validator and event catalog done; Scout next |
+| 3. Agent collaboration (Redis Streams + outbox, state machine) | Not started |
 | 4. Builder and QA | Not started |
-| 5. Approval and experiments | Partly (publish, pause, attribution) |
+| 5. Approval and experiments (fixed split) | Partly: publish, pause, versioned attribution |
 | 6. Competition demo (simulator, Analyst, Librarian) | Not started |
+
+## Stack
+
+Python 3.13 (`uv`), FastAPI, Pydantic v2, PostgreSQL (SQLAlchemy 2 + psycopg 3, Alembic),
+Redis Streams, Playwright, pytest. The snippet is dependency-free JavaScript.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `packages/snippet/of.js` | The script customers add to their site |
-| `packages/core` | Shared schemas: agent messages, question kinds, DOM ops, experiments, evidence validator |
-| `apps/server` | HTTP API: snippet, config, events, results, sites, experiments; demo store |
-| `tests/acceptance` | Milestone acceptance tests in a real browser |
-| `scripts/sync-snippet-rules.ts` | Copies the op allowlists from core into the snippet |
+| `snippet/of.js` | The script customers add to their site |
+| `src/openframe/schemas/ops.py` | Allowed page changes and experiments |
+| `src/openframe/schemas/evidence.py` | Findings and the evidence validator |
+| `src/openframe/schemas/events.py` | The event catalog: every message allowed on the bus |
+| `src/openframe/api/app.py` | HTTP API |
+| `src/openframe/store.py`, `db.py` | Data access and tables; migrations in `migrations/` |
+| `tests/unit`, `tests/acceptance` | Unit tests; milestone acceptance tests in a real browser |
 
 ## Run it
 
-Requires Node 24+ (TypeScript runs directly; no build step).
+Needs Docker (Postgres and Redis run there) and `uv`.
 
 ```sh
-npm install
-npm start            # http://localhost:4000
-npm test             # unit tests
-npm run test:m1      # Milestone 1 acceptance tests (uses installed Microsoft Edge on Windows)
-npm run typecheck
+docker compose up -d postgres redis    # Postgres on 127.0.0.1:15432, Redis on 127.0.0.1:16379
+uv sync
+uv run alembic upgrade head
+OPENFRAME_SEED_DEMO=1 uv run uvicorn openframe.api.app:create_app --factory --port 4000
 ```
+
+Or everything in containers: `docker compose up -d --build`.
 
 - Demo store: http://localhost:4000/demo/
 - Preview the variant (records nothing): http://localhost:4000/demo/?of_force=hero_single_cta:single_cta
 - Results: `curl -H "Authorization: Bearer dev-token" "http://localhost:4000/v1/results?site=demo"`
 
-Set `OPENFRAME_ADMIN_TOKEN` and `OPENFRAME_PUBLIC_URL` for anything other than local development.
+Tests (they use the separate `openframe_test` database):
+
+```sh
+uv run pytest                  # unit tests
+uv run pytest -m acceptance    # Milestone 1 gate in a real browser (installed Edge on Windows)
+uv run ruff check src tests && uv run mypy src --ignore-missing-imports
+```
+
+After changing the allowlists in `ops.py`, run `uv run python -m openframe.tools.sync_snippet_rules`.
+
+Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis containers. Override
+them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
+`OPENFRAME_PUBLIC_URL` for anything other than local development.
 
 ## Install on a site
 
@@ -53,20 +74,25 @@ Set `OPENFRAME_ADMIN_TOKEN` and `OPENFRAME_PUBLIC_URL` for anything other than l
 
 ### How the snippet behaves
 
-- **Fails open.** The tag is `async`, the whole page is never hidden, and if OpenFrame is slow,
-  down or broken, visitors see the original page.
-- **Deadline.** A variant is applied only if the config is ready within 1 s of navigation start
-  (`data-deadline`). Otherwise the visitor sees the original page and isn't counted.
-- **Only confirmed exposures count.** Repeat visitors get the variant from a 10-minute cache, but
-  events are held until the server confirms the experiment is still live. If it isn't, or the server
-  can't be reached, the snippet undoes the variant and records nothing.
-- **Bounded re-apply.** After a framework re-render the variant is re-applied, for 15 s after load or
-  a route change, ignoring the snippet's own changes. If the page undoes the variant more than
-  10 times, the snippet stops and reports a `conflict` error.
-- **Element anti-flicker is opt-in** (`data-antiflicker="on"`): hides only the target elements, at
-  most 300 ms, only while the page is still loading. Off by default until its cost is measured.
+- **Fails open.** The tag is `async`, the page is never hidden, and if OpenFrame is slow, down or
+  broken, visitors see the original site.
+- **Cached config first.** A cached config younger than 60 s is used immediately, with no network
+  call. Without one, the config is fetched once; if it isn't ready within 1 s of navigation start,
+  the visitor sees the original page and isn't counted.
+- **Background refresh.** The config is refreshed when it expires. An experiment that is no longer
+  live is undone on open pages. Pausing reaches returning visitors within 60 s, new ones at once.
+- **Sticky assignment.** A visitor keeps their first variant, even when the split changes. Each
+  exposure carries its allocation epoch and assignment probability.
+- **The server decides what counts.** Every event carries the experiment version it was applied
+  under; the server keeps it only if that version was live (with a 120 s grace for the cache).
+- **Bounded re-apply** after framework re-renders: 15 s windows, own mutations ignored, stops after
+  10 re-applies and reports a `conflict`.
+- **Element anti-flicker is opt-in** (`data-antiflicker="on"`) until its cost is measured.
 - **Preview:** `?of_force=<experiment>:<variant>` shows a variant and records nothing.
 - **Consent:** `window.openframeConsent = false` turns tracking off.
+
+Event data is not authenticated: any script can forge browser events. The origin check, rate limit
+and plausibility checks filter noise; they are not security.
 
 ## Allowed page changes (V1)
 
@@ -74,37 +100,21 @@ Set `OPENFRAME_ADMIN_TOKEN` and `OPENFRAME_PUBLIC_URL` for anything other than l
 |---|---|
 | `setText` | text only |
 | `setAttr` | `href` (relative or `https:` only), `title`, `aria-label`, `alt`, `class` |
-| `setStyle` | allowlisted properties (no `position`, `z-index`, backgrounds images); plain values only |
+| `setStyle` | allowlisted properties (no `position`, `z-index`, background images); plain values |
 | `hide` | allowed |
-| `createElement` | tags `span p strong em small b i a button div li h2 h3 h4`; text plus allowlisted attributes and styles; built by the snippet, never from HTML |
+| `createElement` | allowlisted tags, text, attributes and styles; built by the snippet, never from HTML |
 
 `insertHTML` and `move` are not in V1. The server rejects anything else, and the snippet checks the
-same rules again in the browser (`packages/core/test/snippet-sync.test.ts` keeps them identical).
-
-## Experiment modes
-
-Every experiment is `real` or `simulation`, set at creation and immutable. Simulation experiments
-are never sent to the snippet, never accept snippet events, and never appear in real statistics.
+same rules again in the browser.
 
 ## API
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/of.js` | none | the snippet |
-| GET | `/v1/config?site=` | none | live, real-mode experiments |
-| POST | `/v1/collect` | none (origin checked) | event batches from the snippet |
+| GET | `/v1/config?site=` | none | live, real-mode experiments with version and epoch |
+| POST | `/v1/collect` | none (filtered) | event batches from the snippet |
 | POST | `/v1/sites` | admin | register a site; returns the install tag |
-| GET / POST | `/v1/experiments?site=` | admin | list, or create/update (validated) |
-| POST | `/v1/experiments/:id/status?site=` | admin | `live`, `paused`, `draft`, `concluded` |
-| GET | `/v1/results?site=` | admin | visitors, conversions, errors per variant |
-
-## Evidence validator
-
-`validateFinding()` in `packages/core` passes a finding on only if every piece of evidence checks
-out against the Scout's page snapshot (selector counts, screenshot boxes, measured metrics) and the
-observation contains facts only. Confidence is kept per layer:
-
-- **observation:** verified by code
-- **interpretation:** high / medium / low, from a reviewed heuristic table, never a percentage
-- **hypothesis:** untested, or a prior from similar past experiments
-- the only real percentage comes later, from experiment results
+| GET / POST | `/v1/experiments?site=` | admin | list, or create/update (validated, versioned) |
+| POST | `/v1/experiments/{id}/status?site=` | admin | `live`, `paused`, `draft`, `concluded` |
+| GET | `/v1/results?site=` | admin | counts per variant and per allocation epoch |

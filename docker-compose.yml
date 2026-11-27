@@ -1,0 +1,55 @@
+# OpenFrame local stack.
+#   docker compose up -d postgres redis     # what tests and local development need
+#   docker compose up -d                    # everything, including the API in a container
+#
+# Containers (see the blueprint, "Where everything runs"):
+#   postgres  durable data           internal network only (port published for local dev)
+#   redis     message delivery       internal network only (port published for local dev)
+#   api       FastAPI                reaches postgres
+#   worker    orchestrator + agents  added in Milestone 2/3
+#   browser   isolated Playwright    added in Milestone 2
+name: openframe
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: openframe
+      POSTGRES_PASSWORD: openframe
+      POSTGRES_DB: openframe
+    ports: ["127.0.0.1:${OPENFRAME_PG_PORT:-15432}:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openframe"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:${OPENFRAME_REDIS_PORT:-16379}:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    # Runs migrations, then the API (see the Dockerfile CMD).
+    environment:
+      OPENFRAME_DATABASE_URL: postgresql+psycopg://openframe:openframe@postgres:5432/openframe
+      OPENFRAME_ADMIN_TOKEN: ${OPENFRAME_ADMIN_TOKEN:-dev-token}
+      OPENFRAME_PUBLIC_URL: ${OPENFRAME_PUBLIC_URL:-http://localhost:4000}
+      OPENFRAME_SEED_DEMO: "1"
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:

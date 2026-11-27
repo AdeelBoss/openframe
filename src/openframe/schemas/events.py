@@ -1,0 +1,372 @@
+"""The event catalog: the only messages that may travel on the bus.
+
+Every event type has exactly one payload model, a fixed set of producers that may send it, the
+consumers that read it, and whether it can change a project's state. ``Envelope`` validates all of
+that, so agents can't invent new message shapes or speak for someone else (for example, only the
+validator code may emit ``finding.verified``, and only a signed-in user, through the API, may emit
+``approval.granted``).
+
+The catalog is versioned. A change to any payload is a new ``SCHEMA_VERSION``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from openframe.schemas.evidence import ConfidenceProfile, Finding, PredictedEffect
+from openframe.schemas.ops import DomOp, ExperimentMode
+
+SCHEMA_VERSION: Literal[1] = 1
+
+Actor = Literal[
+    "api",  # a signed-in user acting through the API or dashboard
+    "orchestrator",
+    "validator",  # code, not an LLM
+    "scout",
+    "auditor",
+    "strategist",
+    "builder",
+    "qa_guard",
+    "launcher",
+    "analyst",
+    "librarian",
+    "dashboard",
+]
+
+TaskKind = Literal["scan", "audit", "strategize", "build", "qa", "publish", "analyze", "learn"]
+QuestionKind = Literal["request_evidence", "challenge_finding", "request_revision", "clarify_constraint"]
+
+#: Collaboration limits the Orchestrator enforces.
+MAX_ROUNDS_PER_THREAD = 2
+MAX_OPEN_THREADS_PER_ROUND = 5
+MAX_TOKENS_PER_THREAD = 20_000
+
+Text = Annotated[str, Field(min_length=1, max_length=2000)]
+Ref = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class _Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---- payloads, in workflow order ---------------------------------------------------------------
+
+
+class ProjectCreated(_Payload):
+    site_id: Ref
+    start_url: Annotated[str, Field(min_length=1, max_length=2000)]
+    goal_metric: Ref
+    constraints: list[Text] = Field(default_factory=list, max_length=20)
+
+
+class TaskAssigned(_Payload):
+    kind: TaskKind
+    input_refs: list[Ref] = Field(default_factory=list, max_length=50)
+    attempt: Annotated[int, Field(ge=1, le=3)]
+    deadline_at: datetime
+
+
+class TaskFailed(_Payload):
+    error_kind: Literal["timeout", "invalid_output", "tool_error", "api_error", "refused"]
+    retryable: bool
+    detail: Text
+
+
+class ScreenshotRef(_Payload):
+    id: Ref
+    viewport: Literal["desktop", "mobile"]
+    width: Annotated[int, Field(gt=0)]
+    height: Annotated[int, Field(gt=0)]
+
+
+class SiteCrawled(_Payload):
+    snapshot_id: Ref
+    url: Annotated[str, Field(min_length=1, max_length=2000)]
+    screenshots: Annotated[list[ScreenshotRef], Field(min_length=2, max_length=20)]
+    metrics: dict[str, float] = Field(default_factory=dict)
+    blocked_requests: Annotated[int, Field(ge=0)] = 0
+
+    @model_validator(mode="after")
+    def _both_viewports(self) -> SiteCrawled:
+        if {s.viewport for s in self.screenshots} != {"desktop", "mobile"}:
+            raise ValueError("needs at least one desktop and one mobile screenshot")
+        return self
+
+
+class FindingProposed(_Payload):
+    finding: Finding
+
+
+class CheckResult(_Payload):
+    evidence_index: int | None
+    ok: bool
+    detail: Text
+
+
+class FindingVerified(_Payload):
+    finding_id: Ref
+    confidence: ConfidenceProfile
+    checks: list[CheckResult]
+
+
+class FindingRejected(_Payload):
+    finding_id: Ref
+    reasons: Annotated[list[Text], Field(min_length=1)]
+    attempt: Annotated[int, Field(ge=1, le=2)]
+
+
+class Ice(_Payload):
+    impact: Annotated[int, Field(ge=1, le=10)]
+    confidence: Annotated[int, Field(ge=1, le=10)]
+    ease: Annotated[int, Field(ge=1, le=10)]
+
+
+class HypothesisProposed(_Payload):
+    hypothesis_id: Ref
+    finding_ids: Annotated[list[Ref], Field(min_length=1, max_length=10)]
+    statement: Text
+    predicted_effect: PredictedEffect
+    ice: Ice
+
+
+class VariantBuilt(_Payload):
+    variant_id: Ref
+    hypothesis_id: Ref
+    revision: Annotated[int, Field(ge=0, le=2)]
+    ops: Annotated[list[DomOp], Field(min_length=1, max_length=30)]
+
+
+class QaScreens(_Payload):
+    desktop: Ref
+    mobile: Ref
+
+
+class QaPassed(_Payload):
+    variant_id: Ref
+    screenshots: QaScreens
+    checks: list[CheckResult]
+
+
+class QaFailed(_Payload):
+    variant_id: Ref
+    screenshots: QaScreens
+    checks: list[CheckResult]
+    reasons: Annotated[list[Text], Field(min_length=1)]
+
+
+class QuestionAsked(_Payload):
+    thread_id: Ref
+    kind: QuestionKind
+    question: Text
+    refs: list[Ref] = Field(default_factory=list, max_length=10)
+    round: Annotated[int, Field(ge=1, le=MAX_ROUNDS_PER_THREAD)]
+
+
+class QuestionAnswered(_Payload):
+    thread_id: Ref
+    answer: Text
+    refs: list[Ref] = Field(default_factory=list, max_length=10)
+    round: Annotated[int, Field(ge=1, le=MAX_ROUNDS_PER_THREAD)]
+
+
+class DecisionRecorded(_Payload):
+    subject_ref: Ref
+    decision: Text
+    reason: Text
+    message_ids: Annotated[list[Ref], Field(min_length=1)]
+    changes_state: bool = False
+
+
+class ApprovalRequested(_Payload):
+    variant_ids: Annotated[list[Ref], Field(min_length=1, max_length=3)]
+    preview_refs: list[Ref]
+    evidence_chain: list[Ref]
+
+
+class ApprovalDecision(_Payload):
+    variant_ids: Annotated[list[Ref], Field(min_length=1, max_length=3)]
+    decided_by: Ref
+    note: Annotated[str, Field(max_length=2000)] = ""
+
+
+class ExperimentPublished(_Payload):
+    experiment_id: Ref
+    mode: ExperimentMode
+    config_version: Annotated[int, Field(ge=1)]
+    epoch: Annotated[int, Field(ge=1)]
+
+
+class GuardrailTripped(_Payload):
+    experiment_id: Ref
+    rule: Literal["error_rate", "srm", "max_duration", "conversion_drop"]
+    value: float
+    threshold: float
+
+
+class VariantCounts(_Payload):
+    exposures: Annotated[int, Field(ge=0)]
+    conversions: Annotated[int, Field(ge=0)]
+
+
+class EpochCounts(_Payload):
+    epoch: Annotated[int, Field(ge=1)]
+    variants: dict[str, VariantCounts]
+
+
+class ResultsUpdate(_Payload):
+    experiment_id: Ref
+    per_epoch: list[EpochCounts]
+    per_variant: dict[str, VariantCounts]
+    p_beat_control: dict[str, Annotated[float, Field(ge=0, le=1)]]
+    srm_ok: bool
+
+
+class ExperimentConcluded(_Payload):
+    experiment_id: Ref
+    outcome: Literal["winner", "no_difference", "guardrail_stop", "max_duration"]
+    stop_rule: Ref
+    summary: Text
+
+
+class LearningSaved(_Payload):
+    lesson_id: Ref
+    heuristic: Ref
+    page_type: Ref
+    effect: Text
+    experiment_id: Ref
+
+
+class ProjectCancelled(_Payload):
+    reason: Text
+
+
+# ---- the catalog ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EventSpec:
+    payload: type[_Payload]
+    producers: frozenset[str]
+    consumers: frozenset[str]
+    changes_state: bool
+    description: str
+
+
+def _spec(
+    payload: type[_Payload], producers: set[str], consumers: set[str], changes_state: bool, description: str
+) -> EventSpec:
+    return EventSpec(payload, frozenset(producers), frozenset(consumers), changes_state, description)
+
+
+_AGENTS = {"scout", "auditor", "strategist", "builder", "qa_guard", "launcher", "analyst", "librarian"}
+
+CATALOG: dict[str, EventSpec] = {
+    "project.created": _spec(ProjectCreated, {"api"}, {"orchestrator"}, True, "A user starts a project. -> CREATED"),
+    "task.assigned": _spec(
+        TaskAssigned, {"orchestrator"}, _AGENTS, False, "The Orchestrator gives one agent one task."
+    ),
+    "task.failed": _spec(
+        TaskFailed, _AGENTS | {"validator"}, {"orchestrator"}, True, "A task failed. Retry, or -> FAILED."
+    ),
+    "site.crawled": _spec(SiteCrawled, {"scout"}, {"orchestrator"}, True, "Snapshot captured. SCANNING -> AUDITING"),
+    "finding.proposed": _spec(
+        FindingProposed, {"auditor"}, {"orchestrator", "validator"}, True, "A finding to validate."
+    ),
+    "finding.verified": _spec(
+        FindingVerified, {"validator"}, {"orchestrator", "strategist"}, True, "Evidence checked by code."
+    ),
+    "finding.rejected": _spec(
+        FindingRejected, {"validator"}, {"orchestrator", "auditor"}, False, "Evidence failed; one retry."
+    ),
+    "hypothesis.proposed": _spec(
+        HypothesisProposed, {"strategist"}, {"orchestrator"}, True, "A testable hypothesis. -> BUILDING"
+    ),
+    "variant.built": _spec(
+        VariantBuilt, {"builder"}, {"orchestrator", "qa_guard"}, True, "Structured ops for a variant. -> QA"
+    ),
+    "qa.passed": _spec(QaPassed, {"qa_guard"}, {"orchestrator"}, True, "-> AWAITING_APPROVAL"),
+    "qa.failed": _spec(QaFailed, {"qa_guard"}, {"orchestrator", "builder"}, True, "-> REVISION"),
+    "question.asked": _spec(
+        QuestionAsked, _AGENTS, {"orchestrator"} | _AGENTS, False, "A bounded question to one agent."
+    ),
+    "question.answered": _spec(QuestionAnswered, _AGENTS, {"orchestrator"} | _AGENTS, False, "The answer."),
+    "decision.recorded": _spec(DecisionRecorded, {"orchestrator"}, {"dashboard"}, True, "Why something was decided."),
+    "approval.requested": _spec(ApprovalRequested, {"orchestrator"}, {"dashboard"}, True, "-> AWAITING_APPROVAL"),
+    "approval.granted": _spec(ApprovalDecision, {"api"}, {"orchestrator"}, True, "A user approved. -> APPROVED"),
+    "approval.denied": _spec(ApprovalDecision, {"api"}, {"orchestrator"}, True, "A user declined. -> STRATEGY"),
+    "experiment.published": _spec(ExperimentPublished, {"launcher"}, {"orchestrator", "analyst"}, True, "-> PUBLISHED"),
+    "guardrail.tripped": _spec(
+        GuardrailTripped, {"analyst", "api"}, {"launcher", "orchestrator"}, True, "Auto-pause. -> ANALYZING"
+    ),
+    "results.update": _spec(ResultsUpdate, {"analyst"}, {"orchestrator", "dashboard"}, False, "Current numbers."),
+    "experiment.concluded": _spec(
+        ExperimentConcluded, {"analyst"}, {"orchestrator", "librarian"}, True, "-> COMPLETED"
+    ),
+    "learning.saved": _spec(LearningSaved, {"librarian"}, {"orchestrator"}, True, "-> LEARNING_SAVED"),
+    "project.cancelled": _spec(ProjectCancelled, {"api"}, {"orchestrator"}, True, "-> CANCELLED"),
+}
+
+EventType = Literal[
+    "project.created",
+    "task.assigned",
+    "task.failed",
+    "site.crawled",
+    "finding.proposed",
+    "finding.verified",
+    "finding.rejected",
+    "hypothesis.proposed",
+    "variant.built",
+    "qa.passed",
+    "qa.failed",
+    "question.asked",
+    "question.answered",
+    "decision.recorded",
+    "approval.requested",
+    "approval.granted",
+    "approval.denied",
+    "experiment.published",
+    "guardrail.tripped",
+    "results.update",
+    "experiment.concluded",
+    "learning.saved",
+    "project.cancelled",
+]
+
+
+class Envelope(BaseModel):
+    """One message on the bus. ``id`` doubles as the idempotency key for at-least-once delivery."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: Ref = Field(default_factory=lambda: f"msg_{uuid.uuid4().hex}")
+    schema_version: Literal[1] = SCHEMA_VERSION
+    type: EventType
+    producer: Actor
+    #: None means every consumer of this type.
+    to: Actor | None = None
+    project_id: Ref
+    #: The task attempt this message belongs to. Late messages from older attempts are ignored.
+    task_id: Ref | None = None
+    #: Ties a whole thread together, e.g. the finding or hypothesis ID.
+    correlation_id: Ref
+    payload: dict[str, Any]
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @model_validator(mode="after")
+    def _matches_catalog(self) -> Envelope:
+        spec = CATALOG[self.type]
+        if self.producer not in spec.producers:
+            raise ValueError(f"{self.producer} may not emit {self.type}")
+        if self.to is not None and self.to not in spec.consumers:
+            raise ValueError(f"{self.type} can't be addressed to {self.to}")
+        # Validate, and store the normalized payload.
+        self.payload = spec.payload.model_validate(self.payload).model_dump(mode="json")
+        return self
+
+    def typed_payload(self) -> _Payload:
+        return CATALOG[self.type].payload.model_validate(self.payload)
