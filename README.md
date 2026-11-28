@@ -77,6 +77,25 @@ Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis 
 them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
 `OPENFRAME_PUBLIC_URL` for anything other than local development.
 
+## The analysis page (web/)
+
+A Next.js app: paste a URL, then watch the agents work (Scout, Auditor, Validator, Strategist, Builder,
+QA Guard), with the page health score, findings marked verified or rejected, ranked test ideas, and a
+before/after preview of the best change. An analysis never publishes anything; it ends in REPORT_READY.
+
+```sh
+docker compose up -d --build              # the API and the agents
+cd web && npm install && npm run dev      # http://localhost:3000
+```
+
+It needs an access code from `OPENFRAME_ACCESS_CODES` in `.env` (share it with judges). Limits:
+`OPENFRAME_ANALYSES_PER_HOUR` per visitor, `OPENFRAME_DAILY_BUDGET_USD` for all analyses, and the same URL
+within 24 hours reuses the earlier analysis. For Vercel, set `NEXT_PUBLIC_API_URL` to the API's public URL
+at build time. "Analyze the demo coffee store" uses `http://demo/` (the store inside Docker).
+
+The score is a heuristic summary of verified findings (100 minus a penalty per finding, by priority and
+by how well its reasoning is supported). It is not a prediction of conversion rate.
+
 ## Model access and cost
 
 Put your settings in `.env` (copy `.env.example`; `.env` is ignored by git and Docker builds):

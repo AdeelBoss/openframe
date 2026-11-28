@@ -9,6 +9,7 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -76,7 +77,14 @@ class ScoutAgent:
             crawl = await self.crawler.crawl(project.start_url)
         except CrawlError as exc:
             kind: FailureKind = "timeout" if exc.kind == "timeout" else "tool_error"
-            raise AgentError(kind, f"{exc.kind}: {exc.detail}", retryable=exc.kind != "blocked") from exc
+            detail = f"{exc.kind}: {exc.detail}"
+            host = (urlsplit(project.start_url).hostname or "").lower()
+            if exc.kind == "blocked" and host in ("localhost", "127.0.0.1", "::1"):
+                detail += (
+                    ". The agents' browser runs in its own container, where localhost is not your computer."
+                    " For the demo store use http://demo/ (you visit it at http://localhost:4300/)."
+                )
+            raise AgentError(kind, detail, retryable=exc.kind != "blocked") from exc
         snapshot_id = f"snap_{secrets.token_hex(8)}"
         self.scans.save_snapshot(snapshot_id, crawl, project.site_id)
         ctx.result_refs = [snapshot_id]

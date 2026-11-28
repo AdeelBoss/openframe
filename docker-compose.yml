@@ -46,6 +46,12 @@ services:
       OPENFRAME_ADMIN_TOKEN: ${OPENFRAME_ADMIN_TOKEN:-dev-token}
       OPENFRAME_PUBLIC_URL: ${OPENFRAME_PUBLIC_URL:-http://localhost:4000}
       OPENFRAME_SEED_DEMO: "1"
+      # The "paste a URL" page: access codes for judges, limits, and the demo store as the one private
+      # address that may be analyzed. Values come from .env (never committed).
+      OPENFRAME_ACCESS_CODES: ${OPENFRAME_ACCESS_CODES:-}
+      OPENFRAME_ANALYSES_PER_HOUR: ${OPENFRAME_ANALYSES_PER_HOUR:-10}
+      OPENFRAME_DAILY_BUDGET_USD: ${OPENFRAME_DAILY_BUDGET_USD:-1.00}
+      OPENFRAME_CRAWL_ALLOW_HOSTS: demo:80
     ports: ["127.0.0.1:4000:4000"]
     volumes: [data:/data]
     depends_on:
@@ -71,6 +77,7 @@ services:
       OPENFRAME_MODEL_BUILDER: ${OPENFRAME_MODEL_BUILDER:-}
       OPENFRAME_MODEL_REVIEWER: ${OPENFRAME_MODEL_REVIEWER:-}
       OPENFRAME_PROJECT_BUDGET_USD: ${OPENFRAME_PROJECT_BUDGET_USD:-0.50}
+      OPENFRAME_ANALYST_INTERVAL_SECONDS: ${OPENFRAME_ANALYST_INTERVAL_SECONDS:-3600}
     volumes: [data:/data]
     networks: [default, crawl]
     depends_on:

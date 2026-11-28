@@ -176,7 +176,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         CORSMiddleware,
         allow_origins=["*"],
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type", "Authorization", "X-Access-Code"],
     )
 
     @app.exception_handler(StoreError)
@@ -242,6 +242,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     # ---- admin: dashboard and agents ------------------------------------------------------------
+
+    @app.get("/v1/sites", dependencies=[Depends(require_admin)])
+    def list_sites() -> dict:
+        from openframe.db import Site
+
+        with store.sessions() as session:
+            rows = session.scalars(select(Site).order_by(Site.created_at)).all()
+            return {"sites": [{"id": r.id, "name": r.name, "origins": r.origins} for r in rows]}
 
     @app.post("/v1/sites", status_code=201, dependencies=[Depends(require_admin)])
     async def create_site(request: Request) -> dict:
@@ -501,6 +509,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def root() -> str:
         return "OpenFrame API is running. Demo store: /demo/  Snippet: /of.js\n"
 
+    from openframe.api.public import build_router
+
+    app.include_router(build_router(store))
     app.mount("/room", StaticFiles(directory=PACKAGE_DIR / "static" / "room", html=True), name="room")
     app.mount("/demo", StaticFiles(directory=PACKAGE_DIR / "static" / "demo", html=True), name="demo")
     return app

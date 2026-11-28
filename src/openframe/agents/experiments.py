@@ -13,6 +13,7 @@ Librarian  turns the outcome into a lesson; simulated lessons are labeled and ne
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -150,8 +151,13 @@ class AnalystAgent:
     simulation_rules: Rules = field(default_factory=lambda: Rules(max_visitors=40_000))
     adaptive_real: bool = False
     adaptive_simulation: bool = True
-    real_interval: float = 3600.0
+    #: Seconds between analyses. Real: OPENFRAME_ANALYST_INTERVAL_SECONDS (default 3600). Simulation: 0.3.
+    real_interval: float = field(
+        default_factory=lambda: float(os.environ.get("OPENFRAME_ANALYST_INTERVAL_SECONDS") or 3600)
+    )
     simulation_interval: float = 0.3
+    #: Adaptive allocation changes the split at most once every this many analysis rounds.
+    rounds_between_shifts: int = 10
     max_simulation_ticks: int = 400
     #: Guardrail: a variant whose JS error rate is above this, with at least min_errors errors.
     error_rate_limit: float = 0.05
@@ -187,6 +193,7 @@ class AnalystAgent:
         project = _project(self.store, ctx.project_id)
         site_id, spec = project.site_id, project.data.get("simulation") or {}
         tick = 0
+        last_shift = -self.rounds_between_shifts
         while ctx.still_running():
             data = analysis_input(self.store, site_id, experiment_id)
             mode: Literal["real", "simulation"] = "simulation" if data.mode == "simulation" else "real"
@@ -264,7 +271,8 @@ class AnalystAgent:
                         correlation=experiment_id,
                     )
                 ]
-            if a.allocation:
+            if a.allocation and tick - last_shift >= self.rounds_between_shifts:
+                last_shift = tick
                 with self.store.sessions() as s:
                     row = s.get(ExperimentRow, (site_id, experiment_id))
                     definition = dict(row.definition) if row else None

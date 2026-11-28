@@ -1,6 +1,6 @@
 """Start the competition demo: a project on the demo coffee store, then watch it in the agent room.
 
-    docker compose up -d --build      # with ANTHROPIC_API_KEY set, so the worker runs every agent
+    docker compose up -d --build      # with model access in .env, so the worker runs every agent
     uv run python -m openframe.tools.demo                 # simulation: generated visitors, minutes
     uv run python -m openframe.tools.demo --mode real     # real: visit http://localhost:4300 yourself
 

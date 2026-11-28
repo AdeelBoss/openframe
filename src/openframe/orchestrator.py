@@ -42,7 +42,7 @@ from openframe.schemas.events import (
 
 log = logging.getLogger("openframe.orchestrator")
 
-TERMINAL = frozenset({"LEARNING_SAVED", "NOTHING_TO_TEST", "FAILED", "CANCELLED"})
+TERMINAL = frozenset({"LEARNING_SAVED", "REPORT_READY", "NOTHING_TO_TEST", "FAILED", "CANCELLED"})
 MAX_ATTEMPTS = 3
 MAX_TASKS_PER_PROJECT = 60
 MAX_HYPOTHESES_PER_ROUND = 3
@@ -167,6 +167,7 @@ class Orchestrator:
             data={
                 "constraints": p.get("constraints", []),
                 "mode": p.get("mode", "real"),
+                "purpose": p.get("purpose", "experiment"),
                 "goal": p.get("goal"),
                 "simulation": p.get("simulation"),
                 "results": None,
@@ -502,7 +503,21 @@ class Orchestrator:
         elif kind == "qa" and state == "QA":
             variants = self._current_variants(project)
             statuses = {d["variants"][v]["status"] for v in variants}
-            if statuses == {"passed"}:
+            if statuses == {"passed"} and d.get("purpose") == "analysis":
+                # An analysis ends here: a report and a previewed variant. Nothing is published.
+                self._finish_current(s, project, "completed")
+                project.current_task_id = None
+                self._state(project, "REPORT_READY")
+                out.append(
+                    self._decision(
+                        project,
+                        project.id,
+                        "Report ready",
+                        "QA Guard passed the variant preview; nothing is published.",
+                        [env.id],
+                    )
+                )
+            elif statuses == {"passed"}:
                 self._finish_current(s, project, "completed")
                 project.current_task_id = None
                 self._state(project, "AWAITING_APPROVAL")

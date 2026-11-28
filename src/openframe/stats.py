@@ -43,6 +43,8 @@ class Rules:
     floor: float = 0.20
     #: No variant's share moves by more than this per update.
     max_shift: float = 0.10
+    #: Smaller proposed changes are ignored, so noise doesn't start a new epoch every round.
+    min_step: float = 0.05
     #: SRM: an epoch whose split this unlikely under the plan stops the analysis.
     srm_alpha: float = 0.001
     draws: int = 20_000
@@ -211,6 +213,6 @@ def analyze(
         current = epochs[-1].weights
         proposed = next_allocation(prob_best, current, rules)
         total = sum(current.values())
-        if max(abs(proposed[v] - current[v] / total) for v in variants) >= 0.01:
+        if max(abs(proposed[v] - current[v] / total) for v in variants) >= rules.min_step:
             result.allocation = {v: round(100 * proposed[v], 1) for v in variants}
     return result

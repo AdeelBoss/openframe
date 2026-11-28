@@ -87,8 +87,11 @@ class ProjectCreated(_Payload):
     site_id: Ref
     start_url: Annotated[str, Field(min_length=1, max_length=2000)]
     goal_metric: Ref
-    #: The conversion the experiment measures (click, submit or pageview).
-    goal: Goal
+    #: experiment: the full loop up to a live A/B test. analysis: audit, plan, build and preview, then
+    #: a report; nothing is published.
+    purpose: Literal["experiment", "analysis"] = "experiment"
+    #: The conversion the experiment measures (click, submit or pageview). Not needed for an analysis.
+    goal: Goal | None = None
     #: real: the snippet on the live site. simulation: generated visitors, always labeled as such.
     mode: ExperimentMode = "real"
     simulation: SimulationSpec | None = None

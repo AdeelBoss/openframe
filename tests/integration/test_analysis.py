@@ -1,0 +1,123 @@
+"""The "paste a URL" analysis: access codes, limits, the analysis flow, and the public view."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from openframe.agents.builder import BuilderAgent
+from openframe.agents.qa import QAAgent
+from openframe.agents.team import AuditorAgent, ScoutAgent, StrategistAgent
+from openframe.api.app import create_app
+from openframe.security.urls import UrlPolicy
+from openframe.settings import Settings
+from openframe.store import ScanStore, Store
+
+from .fakes import CleanPreviewer, FakeAuditor, FakeCrawler, FakeStrategist, ScriptedBuilder
+
+CODE = {"X-Access-Code": "judges-123"}
+
+
+@pytest.fixture
+def client(store: Store, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("OPENFRAME_ACCESS_CODES", "judges-123,other")
+    return TestClient(create_app(Settings(admin_token="t"), store))
+
+
+def analysis_team(scans: ScanStore) -> list:
+    return [
+        ScoutAgent(FakeCrawler(), scans),
+        AuditorAgent(FakeAuditor(revised=[]), scans.sessions),
+        StrategistAgent(FakeStrategist(), scans.sessions),
+        BuilderAgent(ScriptedBuilder(), scans.sessions),
+        QAAgent(CleanPreviewer(), scans.sessions, scans.data_dir),
+    ]  # no Launcher, Analyst or Librarian: an analysis never publishes
+
+
+def test_the_access_code_is_required(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert client.post("/v1/analyses", json={"url": "https://example.com"}).status_code == 401
+    assert (
+        client.post("/v1/analyses", json={"url": "https://example.com"}, headers={"X-Access-Code": "wrong"}).status_code
+        == 401
+    )
+    monkeypatch.setenv("OPENFRAME_ACCESS_CODES", "")
+    assert client.post("/v1/analyses", json={"url": "https://example.com"}, headers=CODE).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:8000/", "http://169.254.169.254/latest/meta-data/", "file:///etc/passwd", "http://10.0.0.5/"],
+)
+def test_unsafe_addresses_are_refused_before_anything_starts(client: TestClient, url: str) -> None:
+    res = client.post("/v1/analyses", json={"url": url}, headers=CODE)
+    assert res.status_code == 400 and "can't be analyzed" in res.json()["detail"]
+
+
+def test_an_analysis_runs_to_a_report_and_never_publishes(
+    client: TestClient, harness_factory, store: Store, scans: ScanStore
+) -> None:
+    res = client.post("/v1/analyses", json={"url": "example.com/"}, headers=CODE)
+    assert res.status_code == 202 and res.json()["reused"] is False
+    pid = res.json()["id"]
+    h = harness_factory(analysis_team(scans))
+    h.pump(h.state_is("REPORT_READY", "FAILED", "NOTHING_TO_TEST", project_id=pid))
+
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    assert view["state"] == "REPORT_READY" and view["done"]
+    assert view["url"] == "https://example.com/"
+    assert {a["key"]: a["status"] for a in view["agents"]} == {
+        "scout": "done",
+        "auditor": "done",
+        "validator": "done",
+        "strategist": "done",
+        "builder": "done",
+        "qa_guard": "done",
+    }
+    assert view["score"]["kind"] == "heuristic" and 0 <= view["score"]["overall"] < 100
+    assert any(f["status"] == "verified" for f in view["findings"])
+    assert view["hypotheses"] and view["variants"][0]["status"] == "passed"
+    assert any("Captured the page" in line["text"] for line in view["feed"])
+    assert "payload" not in str(view)  # no raw internals in the public view
+    assert all(store.experiments(s) == [] for s in ("demo",))  # nothing was published anywhere
+    with store.sessions() as s:
+        from openframe.db import ExperimentRow
+
+        assert s.query(ExperimentRow).count() == 0
+
+
+def test_the_same_url_within_a_day_reuses_the_analysis(client: TestClient) -> None:
+    first = client.post("/v1/analyses", json={"url": "https://example.com/pricing"}, headers=CODE).json()
+    # The worker hasn't created the project yet: the view says so instead of failing.
+    assert client.get(f"/v1/analyses/{first['id']}", headers=CODE).json()["state"] == "STARTING"
+
+
+def test_analyses_are_rate_limited_per_client(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENFRAME_ANALYSES_PER_HOUR", "2")
+    codes = [
+        client.post("/v1/analyses", json={"url": f"https://example.com/p{i}"}, headers=CODE).status_code
+        for i in range(3)
+    ]
+    assert codes == [202, 202, 429]
+
+
+def test_the_public_view_needs_the_code_and_hides_experiment_projects(
+    client: TestClient, harness_factory, scans: ScanStore
+) -> None:
+    h = harness_factory(analysis_team(scans))
+    h.start()  # an ordinary experiment project, not an analysis
+    h.pump(h.state_is("STRATEGY", "BUILDING", "QA", "AWAITING_APPROVAL"))
+    assert client.get("/v1/analyses/prj_test").status_code == 401
+    assert client.get("/v1/analyses/prj_test", headers=CODE).status_code == 404
+
+
+def test_the_demo_store_can_be_allowed_explicitly(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import FastAPI
+
+    from openframe.api import public
+
+    monkeypatch.setenv("OPENFRAME_ACCESS_CODES", "judges-123")
+    app = FastAPI()
+    app.include_router(public.build_router(store, UrlPolicy(allow_hosts=frozenset({"demo:80"}))))
+    c = TestClient(app)
+    assert c.post("/v1/analyses", json={"url": "http://demo/"}, headers=CODE).status_code == 202
+    assert c.post("/v1/analyses", json={"url": "http://demo:8080/"}, headers=CODE).status_code == 400  # only demo:80

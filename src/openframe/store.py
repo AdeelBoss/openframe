@@ -31,12 +31,12 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def normalize_origin(value: str) -> str:
+def normalize_origin(value: str, *, allow_http: bool = False) -> str:
     parts = urlsplit(value)
     if not parts.scheme or not parts.hostname:
         raise StoreError(400, f"not a valid origin: {value}")
     local = parts.hostname in ("localhost", "127.0.0.1")
-    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+    if parts.scheme not in ("http", "https") or (parts.scheme == "http" and not (local or allow_http)):
         raise StoreError(400, f"origin must use https (http is allowed only for localhost): {value}")
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -78,7 +78,10 @@ class Store:
         with self.sessions() as s:
             return s.scalar(text("SELECT COUNT(*) FROM sites")) or 0
 
-    def save_site(self, *, name: str, origins: list[str], site_id: str | None = None) -> SiteInfo:
+    def save_site(
+        self, *, name: str, origins: list[str], site_id: str | None = None, allow_http: bool = False
+    ) -> SiteInfo:
+        """allow_http: for sites that are only analyzed. Events (which need https) come later, if ever."""
         name = name.strip()
         if not name or len(name) > 200:
             raise StoreError(400, "name is required (max 200 characters)")
@@ -87,7 +90,7 @@ class Store:
         site_id = site_id or f"site_{secrets.token_hex(6)}"
         if not all(c.isalnum() or c in "_-" for c in site_id) or len(site_id) > 64:
             raise StoreError(400, "invalid site id")
-        normalized = list(dict.fromkeys(normalize_origin(o) for o in origins))
+        normalized = list(dict.fromkeys(normalize_origin(o, allow_http=allow_http) for o in origins))
         with self.sessions.begin() as s:
             row = s.get(Site, site_id)
             if row is None:
