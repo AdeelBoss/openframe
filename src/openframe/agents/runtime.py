@@ -126,7 +126,10 @@ def task_handler(agent: TaskAgent, sessions: sessionmaker) -> Handler:
                 ]
             )
 
+        from openframe import llm  # here, not at the top: llm imports this module
+
         remaining = (task.deadline_at - datetime.now(UTC)).total_seconds()
+        token = llm.current.set(llm.CallContext(env.project_id, task.id, agent.actor))
         try:
             results = await asyncio.wait_for(agent.perform(ctx), timeout=max(remaining, 1))
             done = ctx.emit(
@@ -144,6 +147,8 @@ def task_handler(agent: TaskAgent, sessions: sessionmaker) -> Handler:
         except Exception as exc:
             log.exception("%s crashed", agent.actor)
             return failed("tool_error", f"{type(exc).__name__}: {exc}", True)
+        finally:
+            llm.current.reset(token)  # calls after this task are no longer attributed to it
         return Outcome(envelopes=[*results, done])
 
     return handle

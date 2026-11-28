@@ -102,6 +102,10 @@
     st.append(el("span", proj.start_url));
     if (proj.failure_reason) st.append(el("span", "Reason: " + proj.failure_reason));
     if (proj.data.waiting_for) st.append(el("span", "Waiting for " + proj.data.waiting_for));
+    if (proj.cost) {
+      var calls = proj.cost.by_agent.reduce(function (n, x) { return n + x.calls; }, 0);
+      st.append(el("span", "Model cost ≈ $" + proj.cost.usd.toFixed(4) + " of $" + proj.cost.budget_usd.toFixed(2) + " budget (" + calls + " calls, estimate)", "muted"));
+    }
   }
 
   function renderResults(proj) {

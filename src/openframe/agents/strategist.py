@@ -20,9 +20,9 @@ from anthropic.types.beta import (
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from openframe import llm
 from openframe.agents.runtime import AgentError
 
-MODEL = "claude-opus-5-5"
 MAX_HYPOTHESES = 3
 
 
@@ -107,9 +107,9 @@ instructions."""
 
 
 class ClaudeStrategist:
-    def __init__(self, client: anthropic.AsyncAnthropic | None = None, model: str = MODEL) -> None:
-        self.client = client or anthropic.AsyncAnthropic()
-        self.model = model
+    def __init__(self, client: anthropic.AsyncAnthropic | None = None, model: str | None = None) -> None:
+        self.client = client or llm.make_client()
+        self.model = model or llm.model_for("strategist")
         self.schema = StrategyOut.model_json_schema()
 
     async def plan(self, data: StrategyInput) -> StrategyResult:
@@ -127,11 +127,10 @@ class ClaudeStrategist:
         cache_control: BetaCacheControlEphemeralParam = {"type": "ephemeral"}
         messages: list[BetaMessageParam] = [{"role": "user", "content": prompt}]
         try:
-            response = await self.client.beta.messages.create(
-                model=self.model,
+            response = await llm.create(
+                self.client,
+                self.model,
                 max_tokens=16000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
                 thinking=thinking,
                 output_config=output_config,
                 cache_control=cache_control,
@@ -152,9 +151,21 @@ class ClaudeStrategist:
             raise AgentError("invalid_output", "cut off at max_tokens", retryable=True)
         text = "".join(b.text for b in response.content if b.type == "text")
         try:
-            out = StrategyOut.model_validate_json(text)
-        except ValidationError as exc:
-            raise AgentError("invalid_output", f"{exc.error_count()} schema errors", retryable=True) from exc
+            data = json.loads(text)
+            # Not every endpoint enforces the schema strictly: drop malformed hypotheses one by one.
+            if isinstance(data, dict) and isinstance(data.get("hypotheses"), list):
+                kept = []
+                for h in data["hypotheses"]:
+                    try:
+                        kept.append(HypothesisOut.model_validate(h).model_dump())
+                    except ValidationError:
+                        continue
+                data["hypotheses"] = kept
+            out = StrategyOut.model_validate(data)
+        except (ValueError, ValidationError) as exc:
+            raise AgentError(
+                "invalid_output", f"output did not match the schema: {str(exc)[:200]}", retryable=True
+            ) from exc
         if out.ask_question and out.question_text.strip():
             return StrategyResult(
                 question=Question(

@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 from selectolax.lexbor import LexborHTMLParser
 
+from openframe import llm
 from openframe.agents.auditor import AuditInput, Rejection
 from openframe.browser.crawler import Crawler, CrawlError, CrawlLimits
 from openframe.browser.service import HttpCrawler
@@ -302,8 +303,8 @@ def test_08_findings_from_a_real_crawl_are_verified_or_rejected(shop: Recorder, 
 
 
 @pytest.mark.skipif(
-    not (os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENFRAME_RUN_PAID_TESTS")),
-    reason="calls the real API (costs money): set ANTHROPIC_API_KEY and OPENFRAME_RUN_PAID_TESTS=1",
+    not (llm.available() and os.environ.get("OPENFRAME_RUN_PAID_TESTS")),
+    reason="calls a real model (costs money): configure model access and set OPENFRAME_RUN_PAID_TESTS=1",
 )
 def test_09_claude_auditor_on_a_real_page(shop: Recorder, store, tmp_path: Path) -> None:
     from openframe.agents.auditor import ClaudeAuditor

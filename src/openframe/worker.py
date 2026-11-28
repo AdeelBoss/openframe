@@ -132,7 +132,10 @@ def build_worker(settings: Settings | None = None) -> Worker:
         LibrarianAgent(store),
     ]
     reviewer = None
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    from openframe import llm
+
+    llm.configure(sessions)  # usage recording and the per-project budget
+    if llm.available():
         reviewer = ClaudeClaimReviewer()
         agents += [
             AuditorAgent(ClaudeAuditor(), sessions),
@@ -140,7 +143,9 @@ def build_worker(settings: Settings | None = None) -> Worker:
             BuilderAgent(ClaudeBuilder(), sessions),
         ]
     else:
-        log.warning("ANTHROPIC_API_KEY is not set: the Auditor, Strategist and Builder are not running")
+        log.warning(
+            "No model access (set OPENFRAME_LLM_BASE_URL and OPENFRAME_LLM_API_KEY, or ANTHROPIC_API_KEY): the Auditor, Strategist and Builder are not running"
+        )
     agents.append(QAAgent(crawler, sessions, settings.data_dir, reviewer))
 
     def pause(site_id: str, experiment_id: str) -> None:

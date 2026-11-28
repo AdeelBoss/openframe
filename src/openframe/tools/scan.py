@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import sys
 
+from openframe import llm
 from openframe.agents.auditor import ClaudeAuditor
 from openframe.browser.crawler import Crawler
 from openframe.browser.service import HttpCrawler
@@ -66,6 +68,10 @@ def main() -> int:
 
     settings = Settings()
     sessions = make_sessionmaker(make_engine(settings.database_url))
+    llm.configure(sessions)
+    logging.basicConfig(level=logging.WARNING)
+    logging.getLogger("openframe.llm").setLevel(logging.INFO)
+    logging.getLogger("openframe.auditor").setLevel(logging.INFO)
     store = ScanStore(sessions, settings.data_dir)
     if args.browser_url:
         crawler: Crawler | HttpCrawler = HttpCrawler(args.browser_url)
@@ -80,6 +86,9 @@ def main() -> int:
         print(f"Scan failed ({exc.kind}): {exc.detail}", file=sys.stderr)
         return 1
     print_report(report)
+    spent = llm.project_spend(sessions, report.project_id)
+    print()
+    print(f"Model cost (estimate at list prices): ${spent:.4f} using {llm.model_for('auditor')}")
     return 0
 
 

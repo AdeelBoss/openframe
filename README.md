@@ -77,10 +77,27 @@ Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis 
 them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
 `OPENFRAME_PUBLIC_URL` for anything other than local development.
 
+## Model access and cost
+
+Put your settings in `.env` (copy `.env.example`; `.env` is ignored by git and Docker builds):
+
+- a gateway that speaks the Anthropic Messages API (e.g. LiteLLM): `OPENFRAME_LLM_BASE_URL` and
+  `OPENFRAME_LLM_API_KEY`; or Anthropic directly: `ANTHROPIC_API_KEY`;
+- the model per agent: `claude-haiku` by default; upgrade one with e.g. `OPENFRAME_MODEL_AUDITOR=claude-sonnet-5-5`;
+- `OPENFRAME_PROJECT_BUDGET_USD` (default 0.50): a project that reaches it stops cleanly with reason "budget".
+
+Every call is recorded (`llm_calls`), and the agent room shows each project's estimated cost. Measured
+with `claude-haiku`: a scan about $0.0015; a full demo run (audit, plan, build, QA, simulated experiment,
+lesson) about $0.004. Estimates use Anthropic list prices; a gateway may bill differently (override with
+`OPENFRAME_PRICE_<MODEL>`). Tests that call a real model run only with `OPENFRAME_RUN_PAID_TESTS=1`.
+
+Not every gateway enforces the JSON output schema strictly, so each finding and hypothesis is checked on
+its own: a malformed one is dropped, not the whole response, and the validator still checks the rest.
+
 ## The competition demo
 
 ```sh
-export ANTHROPIC_API_KEY=...          # the Auditor, Strategist and Builder run on claude-opus-5-5
+# model access in .env (see "Model access and cost")
 docker compose up -d --build          # postgres, redis, api, browser, worker, demo
 uv run python -m openframe.tools.demo # simulation (minutes); --mode real waits for real visitors
 ```

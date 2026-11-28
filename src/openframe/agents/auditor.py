@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -25,10 +26,11 @@ from anthropic.types.beta import (
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from openframe import llm
 from openframe.schemas.evidence import HEURISTIC_STRENGTH, FindingCategory, Level
 
-MODEL = "claude-opus-5-5"
 MAX_FINDINGS = 6
+log = logging.getLogger("openframe.auditor")
 
 
 class _Out(BaseModel):
@@ -70,6 +72,29 @@ class FindingOut(_Out):
 
 class AuditOutput(_Out):
     findings: list[FindingOut]
+
+
+def parse_findings(text: str) -> list[FindingOut]:
+    """Checks each finding on its own. Not every endpoint enforces the JSON schema strictly (a gateway
+    may not), so one malformed finding is dropped instead of failing the whole audit. The validator
+    still checks every finding that passes here."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise AuditorError("invalid_output", "the output was not JSON", retryable=True) from None
+    items = data.get("findings") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise AuditorError("invalid_output", "the output had no findings list", retryable=True)
+    out: list[FindingOut] = []
+    for i, item in enumerate(items):
+        try:
+            out.append(FindingOut.model_validate(item))
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            log.warning(
+                "dropped malformed finding %d (%s: %s)", i, ".".join(str(x) for x in first["loc"]), first["msg"]
+            )
+    return out[:MAX_FINDINGS]
 
 
 def to_finding(out: FindingOut, page_url: str) -> dict:
@@ -176,9 +201,9 @@ def _audit_context(audit: AuditInput) -> list[BetaContentBlockParam]:
 class ClaudeAuditor:
     """The Auditor backed by Claude. Needs ANTHROPIC_API_KEY (or another credential the SDK finds)."""
 
-    def __init__(self, client: anthropic.AsyncAnthropic | None = None, model: str = MODEL) -> None:
-        self.client = client or anthropic.AsyncAnthropic()
-        self.model = model
+    def __init__(self, client: anthropic.AsyncAnthropic | None = None, model: str | None = None) -> None:
+        self.client = client or llm.make_client()
+        self.model = model or llm.model_for("auditor")
         self.schema = AuditOutput.model_json_schema()
 
     async def _call(self, content: list[BetaContentBlockParam]) -> list[FindingOut]:
@@ -190,12 +215,11 @@ class ClaudeAuditor:
         cache_control: BetaCacheControlEphemeralParam = {"type": "ephemeral"}
         messages: list[BetaMessageParam] = [{"role": "user", "content": content}]
         try:
-            response = await self.client.beta.messages.create(
-                model=self.model,
+            response = await llm.create(
+                self.client,
+                self.model,
                 max_tokens=16000,
                 # On a policy decline the API retries on a fallback model inside the same call.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
                 thinking=thinking,
                 output_config=output_config,
                 # The system prompt and screenshots repeat between propose and revise: cache them.
@@ -217,12 +241,7 @@ class ClaudeAuditor:
         if response.stop_reason == "max_tokens":
             raise AuditorError("invalid_output", "the response was cut off at max_tokens", retryable=True)
         text = "".join(block.text for block in response.content if block.type == "text")
-        try:
-            return AuditOutput.model_validate_json(text).findings[:MAX_FINDINGS]
-        except ValidationError as exc:
-            raise AuditorError(
-                "invalid_output", f"output did not match the schema: {exc.error_count()} errors", retryable=True
-            ) from exc
+        return parse_findings(text)
 
     async def propose(self, audit: AuditInput) -> list[dict]:
         content: list[BetaContentBlockParam] = [
@@ -265,11 +284,10 @@ async def claude_answer(auditor: ClaudeAuditor, audit: AuditInput, question: str
     messages: list[BetaMessageParam] = [{"role": "user", "content": content}]
     thinking: BetaThinkingConfigAdaptiveParam = {"type": "adaptive"}
     try:
-        response = await auditor.client.beta.messages.create(
-            model=auditor.model,
+        response = await llm.create(
+            auditor.client,
+            auditor.model,
             max_tokens=4000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
             thinking=thinking,
             output_config={"effort": "medium"},
             system=ANSWER_PROMPT,

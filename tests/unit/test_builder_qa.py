@@ -123,3 +123,26 @@ def test_qa_rejects_unapplied_changes_and_new_errors() -> None:
         "desktop: change 0 not applied (selector matched nothing)",
         "desktop: new JavaScript error: TypeError: x is undefined",
     ]
+
+
+def test_one_malformed_finding_does_not_sink_the_audit() -> None:
+    import json
+
+    from openframe.agents.auditor import parse_findings
+
+    good = {
+        "id": "f_1",
+        "category": "conversion",
+        "priority": "high",
+        "observation": "Three buttons share one style",
+        "inference": "Competing choices",
+        "heuristic": "single_primary_action",
+        "proposed_change": "One primary button",
+        "dom_evidence": [],
+        "screenshot_evidence": [],
+        "metric_evidence": [],
+        "predicted_metric": "ctr",
+        "predicted_direction": "up",
+    }
+    bad = {**good, "id": "f_2", "category": "navigation"}  # not an allowed category
+    assert [f.id for f in parse_findings(json.dumps({"findings": [good, bad]}))] == ["f_1"]

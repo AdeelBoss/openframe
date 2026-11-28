@@ -120,6 +120,44 @@ def _issues(exc: ValidationError) -> list[str]:
     return [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()]
 
 
+def _cost(session, project_id: str) -> dict:
+    """Estimated model spend for a project, by agent and model (list prices unless overridden)."""
+    from sqlalchemy import func as f
+
+    from openframe import llm
+    from openframe.db import LlmCall
+
+    rows = session.execute(
+        select(
+            LlmCall.agent,
+            LlmCall.model,
+            f.count(),
+            f.sum(LlmCall.input_tokens),
+            f.sum(LlmCall.output_tokens),
+            f.sum(LlmCall.cost_usd),
+        )
+        .where(LlmCall.project_id == project_id)
+        .group_by(LlmCall.agent, LlmCall.model)
+    ).all()
+    by_agent = [
+        {
+            "agent": a,
+            "model": m,
+            "calls": n,
+            "input_tokens": int(i or 0),
+            "output_tokens": int(o or 0),
+            "usd": round(float(c or 0), 5),
+        }
+        for a, m, n, i, o, c in rows
+    ]
+    return {
+        "usd": round(sum(x["usd"] for x in by_agent), 5),
+        "budget_usd": llm.budget_usd(),
+        "by_agent": by_agent,
+        "estimate": True,
+    }
+
+
 def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
     settings = settings or Settings()
     if store is None:
@@ -331,6 +369,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                         select(VariantRow).where(VariantRow.project_id == project_id).order_by(VariantRow.created_at)
                     )
                 ],
+                "cost": _cost(session, project_id),
                 "lessons": [
                     {"id": x.id, "mode": x.mode, "heuristic": x.heuristic, "outcome": x.outcome, "summary": x.summary}
                     for x in session.scalars(

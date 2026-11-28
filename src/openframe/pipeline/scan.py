@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from openframe import llm
 from openframe.agents.auditor import AuditInput, Auditor, AuditorError, Rejection
 from openframe.browser.crawler import CrawlError, CrawlResult
 from openframe.schemas.events import Envelope
@@ -73,6 +74,27 @@ async def run_scan(
     snapshot_id = f"snap_{secrets.token_hex(8)}"
     project_id = f"scan_{snapshot_id}"
     messages: list[Envelope] = []
+    # Model calls during this scan are metered under its project ID.
+    token = llm.current.set(llm.CallContext(project_id, None, "auditor"))
+    try:
+        return await _run_scan(
+            url, snapshot_id, project_id, messages, crawler=crawler, auditor=auditor, store=store, site_id=site_id
+        )
+    finally:
+        llm.current.reset(token)
+
+
+async def _run_scan(
+    url: str,
+    snapshot_id: str,
+    project_id: str,
+    messages: list[Envelope],
+    *,
+    crawler: Crawls,
+    auditor: Auditor,
+    store: ScanStore,
+    site_id: str | None,
+) -> ScanReport:
 
     def emit(
         type_: str, producer: str, payload: dict[str, Any], correlation_id: str, to: str | None = None
