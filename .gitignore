@@ -2,6 +2,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+# Secrets: never commit. Only the key-free template is tracked.
 .env
+.env.*
+!.env.example
 data/
 test-results/

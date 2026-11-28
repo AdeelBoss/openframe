@@ -301,7 +301,10 @@ def test_08_findings_from_a_real_crawl_are_verified_or_rejected(shop: Recorder, 
     assert [(f.id, f.status) for f in scans.findings(report.snapshot_id)] == [("f_1", "verified"), ("f_2", "rejected")]
 
 
-@pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="needs ANTHROPIC_API_KEY")
+@pytest.mark.skipif(
+    not (os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENFRAME_RUN_PAID_TESTS")),
+    reason="calls the real API (costs money): set ANTHROPIC_API_KEY and OPENFRAME_RUN_PAID_TESTS=1",
+)
 def test_09_claude_auditor_on_a_real_page(shop: Recorder, store, tmp_path: Path) -> None:
     from openframe.agents.auditor import ClaudeAuditor
 

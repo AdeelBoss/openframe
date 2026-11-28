@@ -6,3 +6,4 @@ tests
 test-results
 data
 .env
+.env.*
