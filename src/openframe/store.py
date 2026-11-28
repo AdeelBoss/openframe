@@ -431,3 +431,76 @@ class ScanStore:
             return list(
                 s.scalars(select(MessageRow).where(MessageRow.project_id == project_id).order_by(MessageRow.created_at))
             )
+
+
+# ---- analysis and simulation (Milestones 5 and 6) ---------------------------------------------------
+
+
+@dataclass
+class AnalysisInput:
+    epochs: list  # list[openframe.stats.EpochData]
+    errors: dict[str, int]
+    exposures: dict[str, int]
+    started_at: datetime
+    mode: str
+    status: str
+
+
+def analysis_input(store: Store, site_id: str, experiment_id: str) -> AnalysisInput:
+    """Counts per allocation epoch, with the split that was planned in that epoch, for the Analyst."""
+    from openframe.stats import Counts, EpochData
+
+    with store.sessions() as s:
+        row = s.get(ExperimentRow, (site_id, experiment_id))
+        if row is None:
+            raise StoreError(404, "unknown experiment")
+        versions = s.scalars(
+            select(ExperimentVersion)
+            .where(ExperimentVersion.site_id == site_id, ExperimentVersion.experiment_id == experiment_id)
+            .order_by(ExperimentVersion.version)
+        ).all()
+        planned: dict[int, dict[str, float]] = {}
+        for v in versions:  # the last version of each epoch holds that epoch's split
+            planned[v.epoch] = {x["id"]: x["weight"] for x in v.definition["variants"]}
+        started_at = min((v.valid_from for v in versions if v.status == "live"), default=row.updated_at)
+        primary = row.definition["primary_goal"]
+        rows = s.execute(Store._RESULTS_SQL, {"site": site_id, "exp": experiment_id, "goal": primary}).mappings().all()
+        errors = dict(
+            s.execute(
+                text(
+                    "SELECT variant_id, COUNT(*) FROM events WHERE site_id = :site AND experiment_id = :exp AND type = 'error' GROUP BY variant_id"
+                ),
+                {"site": site_id, "exp": experiment_id},
+            ).all()
+        )
+    by_epoch: dict[int, dict[str, Counts]] = {}
+    for r in rows:
+        by_epoch.setdefault(r["epoch"], {})[r["variant"]] = Counts(r["visitors"], r["conversions"])
+    epochs = [
+        EpochData(e, planned.get(e, planned[max(planned)]), by_epoch.get(e, {}))
+        for e in sorted(set(planned) | set(by_epoch))
+    ]
+    epochs = [e for e in epochs if sum(c.visitors for c in e.counts.values()) > 0] or epochs[-1:]
+    exposures: dict[str, int] = {}
+    for e in epochs:
+        for v, c in e.counts.items():
+            exposures[v] = exposures.get(v, 0) + c.visitors
+    return AnalysisInput(
+        epochs, {k: int(v) for k, v in errors.items() if k}, exposures, started_at, row.mode, row.status
+    )
+
+
+def insert_simulated_events(
+    store: Store, site_id: str, experiment_id: str, events: list[tuple[str, CollectedEvent]]
+) -> int:
+    """The only way simulated traffic enters the database. Refuses anything but a live simulation
+    experiment, so simulated conversions can never land in a real experiment's statistics."""
+    with store.sessions.begin() as s:
+        row = s.get(ExperimentRow, (site_id, experiment_id))
+        if row is None or row.mode != "simulation":
+            raise StoreError(409, "simulated events are only accepted for simulation experiments")
+        if row.status != "live":
+            return 0
+        now = utcnow()
+        s.add_all(Store._event_row(site_id, vid, e, now) for vid, e in events)
+    return len(events)

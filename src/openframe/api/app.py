@@ -18,7 +18,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
 from openframe.bus import publish
-from openframe.db import ExperimentRow, MessageRow, Project, Task, Thread, make_engine, make_sessionmaker
+from openframe.db import (
+    ExperimentRow,
+    Lesson,
+    MessageRow,
+    Project,
+    Task,
+    Thread,
+    VariantRow,
+    make_engine,
+    make_sessionmaker,
+)
 from openframe.demo import seed_demo
 from openframe.schemas.events import Envelope
 from openframe.settings import PACKAGE_DIR, Settings
@@ -60,6 +70,10 @@ class ProjectIn(_Strict):
     site_id: str
     start_url: Annotated[str, Field(min_length=1, max_length=2000)]
     goal_metric: Annotated[str, Field(min_length=1, max_length=128)]
+    #: {"id": "...", "type": "click" | "submit", "selector": "..."} or {"id", "type": "pageview", "path"}
+    goal: dict
+    mode: Literal["real", "simulation"] = "real"
+    simulation: dict | None = None
     constraints: list[Annotated[str, Field(max_length=2000)]] = Field(default_factory=list, max_length=20)
 
 
@@ -267,7 +281,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         assert isinstance(data, ProjectIn)
         require_site(data.site_id)
         project_id = f"prj_{secrets.token_hex(8)}"
-        message_id = send(project_id, "project.created", data.model_dump())
+        try:
+            message_id = send(project_id, "project.created", data.model_dump(exclude_none=True))
+        except ValidationError as exc:
+            raise HTTPException(400, "; ".join(_issues(exc))) from None
         return {"id": project_id, "message_id": message_id}
 
     @app.get("/v1/projects/{project_id}", dependencies=[Depends(require_admin)])
@@ -297,6 +314,28 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                         "error": t.error,
                     }
                     for t in tasks
+                ],
+                "variants": [
+                    {
+                        "id": v.id,
+                        "hypothesis_id": v.hypothesis_id,
+                        "finding_ids": v.finding_ids,
+                        "revision": v.revision,
+                        "status": v.status,
+                        "ops": v.ops,
+                        "rationale": v.rationale,
+                        "qa_reasons": v.qa_reasons,
+                        "screenshots": sorted(v.screenshots),
+                    }
+                    for v in session.scalars(
+                        select(VariantRow).where(VariantRow.project_id == project_id).order_by(VariantRow.created_at)
+                    )
+                ],
+                "lessons": [
+                    {"id": x.id, "mode": x.mode, "heuristic": x.heuristic, "outcome": x.outcome, "summary": x.summary}
+                    for x in session.scalars(
+                        select(Lesson).where(Lesson.site_id == project.site_id).order_by(Lesson.created_at)
+                    )
                 ],
                 "threads": [
                     {
@@ -335,6 +374,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     for m in rows
                 ],
             }
+
+    @app.get("/v1/variants/{variant_id}/screenshots/{name}", dependencies=[Depends(require_admin)])
+    def variant_screenshot(
+        variant_id: str, name: Literal["desktop_before", "desktop_after", "mobile_before", "mobile_after"]
+    ) -> FileResponse:
+        with store.sessions() as session:
+            variant = session.get(VariantRow, variant_id)
+        path = variant.screenshots.get(name) if variant else None
+        if not path:
+            raise HTTPException(404, "no such screenshot")
+        return FileResponse(path, media_type="image/png")
 
     @app.post("/v1/projects/{project_id}/cancel", status_code=202, dependencies=[Depends(require_admin)])
     async def cancel_project(project_id: str, request: Request) -> dict:

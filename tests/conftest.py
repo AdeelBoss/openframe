@@ -7,6 +7,7 @@ Start Postgres first:  docker compose up -d postgres
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 from alembic import command
@@ -23,6 +24,8 @@ TEST_DATABASE_URL = os.environ.get(
     "OPENFRAME_TEST_DATABASE_URL", "postgresql+psycopg://openframe:openframe@127.0.0.1:15432/openframe_test"
 )
 TABLES = (
+    "lessons",
+    "variants",
     "outbox",
     "processed_messages",
     "dead_letters",
@@ -59,3 +62,11 @@ def store(engine: Engine) -> Store:
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {', '.join(TABLES)} RESTART IDENTITY CASCADE"))
     return Store(make_sessionmaker(engine))
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args: dict) -> dict:
+    """On Windows the browser tests use the installed Microsoft Edge (no browser download needed)."""
+    if sys.platform == "win32":
+        return {**browser_type_launch_args, "channel": os.environ.get("OPENFRAME_BROWSER_CHANNEL", "msedge")}
+    return browser_type_launch_args

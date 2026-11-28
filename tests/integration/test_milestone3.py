@@ -517,7 +517,12 @@ def test_the_agent_room_api_shows_the_real_events(harness_factory, scans: ScanSt
     auth = {"Authorization": "Bearer t"}
     res = client.post(
         "/v1/projects",
-        json={"site_id": "demo", "start_url": "https://shop.example.com/", "goal_metric": "clicks"},
+        json={
+            "site_id": "demo",
+            "start_url": "https://shop.example.com/",
+            "goal_metric": "clicks",
+            "goal": {"id": "shop_click", "type": "click", "selector": "#a"},
+        },
         headers=auth,
     )
     assert res.status_code == 202

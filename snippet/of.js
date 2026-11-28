@@ -30,17 +30,15 @@
   "use strict";
   var script = document.currentScript;
   var site = script && script.getAttribute("data-site");
-  // OpenFrame's own crawler sets openframeDisabled, so audits always see the original page and
-  // bots never count as visitors.
-  if (!site || window.OpenFrame || window.openframeDisabled === true) return;
 
   // Generated from openframe/schemas/ops.py. Checked by tests/unit/test_snippet_sync.py.
   var RULES = /*rules:start*/{"attrs":["href","title","aria-label","alt","class"],"styleProps":["color","background-color","font-size","font-weight","font-style","line-height","letter-spacing","text-align","text-decoration","text-transform","padding","padding-top","padding-right","padding-bottom","padding-left","margin","margin-top","margin-right","margin-bottom","margin-left","border","border-color","border-width","border-style","border-radius","box-shadow","max-width"],"tags":["span","p","strong","em","small","b","i","a","button","div","li","h2","h3","h4"],"safeHref":"^(\\/(?!\\/)|#|\\?|https:\\/\\/)[^\\s\\u0000-\\u001f]*$","safeClass":"^[a-zA-Z0-9_ -]{0,200}$","safeCss":"^(?!.*!)(?:[#a-zA-Z0-9.,%\\s-]|(?:rgba?|hsla?)\\([0-9.,%\\s]+\\))+$"}/*rules:end*/;
 
-  var base = new URL(script.src, location.href).origin;
-  var antiFlicker = script.getAttribute("data-antiflicker") === "on";
-  var DEADLINE_MS = Number(script.getAttribute("data-deadline")) || 1000;
-  var CACHE_TTL_MS = (Number(script.getAttribute("data-cache-ttl")) || 60) * 1000;
+  // There is no script tag when the QA Guard injects this file for a preview.
+  function attr(name) { return script ? script.getAttribute(name) : null; }
+  var antiFlicker = attr("data-antiflicker") === "on";
+  var DEADLINE_MS = Number(attr("data-deadline")) || 1000;
+  var CACHE_TTL_MS = (Number(attr("data-cache-ttl")) || 60) * 1000;
   var HIDE_MAX_MS = 300;
   var CONFIG_TIMEOUT_MS = 5000;
   var MAX_REAPPLIES = 10;         // per op and page view; more means the site is fighting us
@@ -55,103 +53,6 @@
   function has(list, v) { return list.indexOf(v) !== -1; }
 
   var debug = { source: null, decision: null, applied: [], reverted: [], conflicts: [], reapplies: 0, refreshes: 0, errors: [] };
-
-  // ---- storage (can throw in private mode) ------------------------------------------------
-  function readStore(store, key) { try { return store.getItem(key); } catch (e) { return null; } }
-  function writeStore(store, key, value) { try { store.setItem(key, value); } catch (e) { /* ignore */ } }
-  function readJson(store, key) { try { return JSON.parse(readStore(store, key) || "null"); } catch (e) { return null; } }
-
-  function visitorId() {
-    var id = readStore(localStorage, "of_vid");
-    if (!id || !/^[a-zA-Z0-9-]{8,64}$/.test(id)) {
-      id = (window.crypto && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : "v" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
-      writeStore(localStorage, "of_vid", id);
-    }
-    return id;
-  }
-  var vid = visitorId();
-
-  var forceParam = new URLSearchParams(location.search).get("of_force");
-  if (forceParam) writeStore(sessionStorage, "of_force", forceParam);
-  var forced = {};
-  (readStore(sessionStorage, "of_force") || "").split(",").forEach(function (pair) {
-    var parts = pair.split(":");
-    if (parts.length === 2) forced[parts[0]] = parts[1];
-  });
-  var previewMode = Object.keys(forced).length > 0;
-
-  // ---- sticky assignment -------------------------------------------------------------------
-  var ASSIGN_KEY = "of_asg:" + site;
-  var stored = readJson(localStorage, ASSIGN_KEY) || {}; // expId -> { v, ep, p }
-
-  function hash01(str) {
-    var h = 0x811c9dc5;
-    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-    return (h >>> 0) / 4294967296;
-  }
-  function findVariant(exp, id) {
-    for (var i = 0; i < exp.variants.length; i++) if (exp.variants[i].id === id) return exp.variants[i];
-    return null;
-  }
-  /** Returns { variant, ep, p }. A stored assignment wins over the current split. */
-  function assign(exp) {
-    if (forced[exp.id]) {
-      var f = findVariant(exp, forced[exp.id]);
-      if (f) return { variant: f, ep: exp.epoch, p: 1 };
-    }
-    var s = stored[exp.id];
-    var kept = s && findVariant(exp, s.v);
-    if (kept) return { variant: kept, ep: s.ep, p: s.p };
-    var total = 0;
-    exp.variants.forEach(function (v) { total += v.weight; });
-    var r = hash01(vid + ":" + exp.id) * total;
-    var chosen = exp.variants[exp.variants.length - 1];
-    for (var i = 0; i < exp.variants.length; i++) { r -= exp.variants[i].weight; if (r < 0) { chosen = exp.variants[i]; break; } }
-    return { variant: chosen, ep: exp.epoch, p: chosen.weight / total, fresh: true };
-  }
-  function persist(exp, a) {
-    if (previewMode || !a.fresh) return;
-    stored[exp.id] = { v: a.variant.id, ep: a.ep, p: a.p };
-    writeStore(localStorage, ASSIGN_KEY, JSON.stringify(stored));
-    a.fresh = false;
-  }
-  function pathMatches(pattern, path) {
-    if (pattern.charAt(pattern.length - 1) === "*") return path.indexOf(pattern.slice(0, -1)) === 0;
-    return path === pattern || (pattern.charAt(pattern.length - 1) === "/" && path === pattern + "index.html");
-  }
-
-  // ---- events ------------------------------------------------------------------------------
-  var queue = [];
-  var flushTimer = null;
-  function tracking() { return !previewMode && window.openframeConsent !== false; }
-  function track(entry, evt) {
-    if (!tracking()) return;
-    evt.exp = entry.exp.id;
-    evt.variant = entry.variant.id;
-    evt.cv = entry.exp.version;
-    if (evt.type === "exposure") { evt.ep = entry.ep; evt.p = entry.p; }
-    evt.ts = Date.now();
-    evt.url = location.pathname;
-    queue.push(evt);
-    if (!flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
-  }
-  function flush() {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-    if (!queue.length) return;
-    var body = JSON.stringify({ site: site, vid: vid, events: queue.splice(0, 50) });
-    var url = base + "/v1/collect";
-    var sent = false;
-    try { sent = navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: "text/plain" })); } catch (e) { sent = false; }
-    if (!sent) {
-      try { fetch(url, { method: "POST", body: body, keepalive: true, credentials: "omit", headers: { "Content-Type": "text/plain" } }); } catch (e) { /* drop */ }
-    }
-    if (queue.length) flushTimer = setTimeout(flush, 0);
-  }
-  addEventListener("pagehide", flush);
-  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flush(); });
 
   // ---- operations --------------------------------------------------------------------------
   var appliedValues = new WeakMap(); // element -> { key: value the browser reported after we set it }
@@ -253,6 +154,133 @@
     var priority = node.style.getPropertyPriority(prop);
     return function () { if (value) node.style.setProperty(prop, value, priority); else node.style.removeProperty(prop); };
   }
+
+  // ---- preview (QA Guard): apply the given ops once, report each result, record nothing -------------
+  // The QA Guard injects window.openframePreview = { ops: [...] } and this file before the page loads,
+  // so a variant is previewed with exactly the code real visitors run.
+  var preview = window.openframePreview;
+  if (preview && !preview.started) {
+    preview.started = true;
+    var runPreview = function () {
+      var undo = [];
+      preview.results = (preview.ops || []).map(function (op, i) {
+        if (!opAllowed(op)) return { index: i, ok: false, reason: "rejected by runtime rules" };
+        try {
+          var changed = applyOp(op, "preview-" + i, undo);
+          return changed === -1 ? { index: i, ok: false, reason: "selector matched nothing" } : { index: i, ok: true, changed: changed };
+        } catch (e) {
+          return { index: i, ok: false, reason: String((e && e.message) || e) };
+        }
+      });
+      preview.done = true;
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", runPreview);
+    else runPreview();
+    return;
+  }
+
+  // OpenFrame's own crawler sets openframeDisabled, so audits always see the original page and
+  // bots never count as visitors.
+  if (!site || window.OpenFrame || window.openframeDisabled === true) return;
+
+  var base = new URL(script.src, location.href).origin;
+
+  // ---- storage (can throw in private mode) ------------------------------------------------
+  function readStore(store, key) { try { return store.getItem(key); } catch (e) { return null; } }
+  function writeStore(store, key, value) { try { store.setItem(key, value); } catch (e) { /* ignore */ } }
+  function readJson(store, key) { try { return JSON.parse(readStore(store, key) || "null"); } catch (e) { return null; } }
+
+  function visitorId() {
+    var id = readStore(localStorage, "of_vid");
+    if (!id || !/^[a-zA-Z0-9-]{8,64}$/.test(id)) {
+      id = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : "v" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+      writeStore(localStorage, "of_vid", id);
+    }
+    return id;
+  }
+  var vid = visitorId();
+
+  var forceParam = new URLSearchParams(location.search).get("of_force");
+  if (forceParam) writeStore(sessionStorage, "of_force", forceParam);
+  var forced = {};
+  (readStore(sessionStorage, "of_force") || "").split(",").forEach(function (pair) {
+    var parts = pair.split(":");
+    if (parts.length === 2) forced[parts[0]] = parts[1];
+  });
+  var previewMode = Object.keys(forced).length > 0;
+
+  // ---- sticky assignment -------------------------------------------------------------------
+  var ASSIGN_KEY = "of_asg:" + site;
+  var stored = readJson(localStorage, ASSIGN_KEY) || {}; // expId -> { v, ep, p }
+
+  function hash01(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0) / 4294967296;
+  }
+  function findVariant(exp, id) {
+    for (var i = 0; i < exp.variants.length; i++) if (exp.variants[i].id === id) return exp.variants[i];
+    return null;
+  }
+  /** Returns { variant, ep, p }. A stored assignment wins over the current split. */
+  function assign(exp) {
+    if (forced[exp.id]) {
+      var f = findVariant(exp, forced[exp.id]);
+      if (f) return { variant: f, ep: exp.epoch, p: 1 };
+    }
+    var s = stored[exp.id];
+    var kept = s && findVariant(exp, s.v);
+    if (kept) return { variant: kept, ep: s.ep, p: s.p };
+    var total = 0;
+    exp.variants.forEach(function (v) { total += v.weight; });
+    var r = hash01(vid + ":" + exp.id) * total;
+    var chosen = exp.variants[exp.variants.length - 1];
+    for (var i = 0; i < exp.variants.length; i++) { r -= exp.variants[i].weight; if (r < 0) { chosen = exp.variants[i]; break; } }
+    return { variant: chosen, ep: exp.epoch, p: chosen.weight / total, fresh: true };
+  }
+  function persist(exp, a) {
+    if (previewMode || !a.fresh) return;
+    stored[exp.id] = { v: a.variant.id, ep: a.ep, p: a.p };
+    writeStore(localStorage, ASSIGN_KEY, JSON.stringify(stored));
+    a.fresh = false;
+  }
+  function pathMatches(pattern, path) {
+    if (pattern.charAt(pattern.length - 1) === "*") return path.indexOf(pattern.slice(0, -1)) === 0;
+    return path === pattern || (pattern.charAt(pattern.length - 1) === "/" && path === pattern + "index.html");
+  }
+
+  // ---- events ------------------------------------------------------------------------------
+  var queue = [];
+  var flushTimer = null;
+  function tracking() { return !previewMode && window.openframeConsent !== false; }
+  function track(entry, evt) {
+    if (!tracking()) return;
+    evt.exp = entry.exp.id;
+    evt.variant = entry.variant.id;
+    evt.cv = entry.exp.version;
+    if (evt.type === "exposure") { evt.ep = entry.ep; evt.p = entry.p; }
+    evt.ts = Date.now();
+    evt.url = location.pathname;
+    queue.push(evt);
+    if (!flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
+  }
+  function flush() {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    if (!queue.length) return;
+    var body = JSON.stringify({ site: site, vid: vid, events: queue.splice(0, 50) });
+    var url = base + "/v1/collect";
+    var sent = false;
+    try { sent = navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: "text/plain" })); } catch (e) { sent = false; }
+    if (!sent) {
+      try { fetch(url, { method: "POST", body: body, keepalive: true, credentials: "omit", headers: { "Content-Type": "text/plain" } }); } catch (e) { /* drop */ }
+    }
+    if (queue.length) flushTimer = setTimeout(flush, 0);
+  }
+  addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flush(); });
 
   // ---- running experiments -------------------------------------------------------------------
   var experiments = [];   // current config's experiments

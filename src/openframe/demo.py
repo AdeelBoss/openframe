@@ -65,6 +65,12 @@ def seed_demo(store: Store, public_url: str) -> None:
     store.save_site(
         site_id="demo",
         name="Northwind Coffee (demo)",
-        origins=[public_url.rstrip("/"), f"http://localhost:{port}", f"http://127.0.0.1:{port}"],
+        # The API's own /demo/ pages, and the separate demo-site container (another origin, like a customer's site).
+        origins=[
+            public_url.rstrip("/"),
+            f"http://localhost:{port}",
+            f"http://127.0.0.1:{port}",
+            "http://localhost:4300",
+        ],
     )
     store.save_experiment("demo", DEMO_EXPERIMENT)

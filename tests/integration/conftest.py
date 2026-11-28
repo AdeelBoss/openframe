@@ -83,7 +83,13 @@ class Harness:
                 "to": "orchestrator",
                 "project_id": project_id,
                 "correlation_id": project_id,
-                "payload": {"site_id": "demo", "start_url": url, "goal_metric": "checkout_starts", **payload},
+                "payload": {
+                    "site_id": "demo",
+                    "start_url": url,
+                    "goal_metric": "checkout_starts",
+                    "goal": {"id": "shop_click", "type": "click", "selector": "#a"},
+                    **payload,
+                },
             }
         )
         with self.sessions.begin() as s:

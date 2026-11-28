@@ -11,6 +11,7 @@ can't bypass the check; WebSockets are refused. Time, request-count and response
 from __future__ import annotations
 
 import asyncio
+import json
 import struct
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from playwright.async_api import Browser, BrowserContext, Route, async_playwrigh
 from openframe.security.urls import UrlBlocked, UrlPolicy
 
 MEASURE_JS = (Path(__file__).parent / "measure.js").read_text(encoding="utf-8")
+QA_MEASURE_JS = (Path(__file__).parent / "qa_measure.js").read_text(encoding="utf-8")
 
 Viewport = Literal["desktop", "mobile"]
 VIEWPORTS: dict[Viewport, dict] = {
@@ -85,6 +87,28 @@ class CrawlResult:
     duration_ms: int
 
 
+@dataclass
+class ViewportPreview:
+    viewport: Viewport
+    before: ScreenshotData
+    after: ScreenshotData
+    #: Per op: {index, ok, changed | reason}, from the snippet's own preview mode.
+    op_results: list[dict]
+    before_qa: dict
+    after_qa: dict
+    #: JavaScript errors on the changed page that the original page did not have.
+    new_errors: list[str]
+
+
+@dataclass
+class PreviewResult:
+    url: str
+    final_url: str
+    viewports: list[ViewportPreview]
+    blocked: list[BlockedRequest]
+    duration_ms: int
+
+
 class CrawlError(Exception):
     def __init__(self, kind: Literal["blocked", "timeout", "navigation"], detail: str) -> None:
         super().__init__(f"{kind}: {detail}")
@@ -99,11 +123,68 @@ def png_size(png: bytes) -> tuple[int, int]:
 
 class Crawler:
     def __init__(
-        self, policy: UrlPolicy | None = None, limits: CrawlLimits | None = None, channel: str | None = None
+        self,
+        policy: UrlPolicy | None = None,
+        limits: CrawlLimits | None = None,
+        channel: str | None = None,
+        snippet_js: str | None = None,
     ) -> None:
         self.policy = policy or UrlPolicy()
         self.limits = limits or CrawlLimits()
         self.channel = channel
+        self._snippet_js = snippet_js
+
+    @property
+    def snippet_js(self) -> str:
+        if self._snippet_js is None:
+            from openframe.settings import Settings
+
+            self._snippet_js = Settings().snippet_path.read_text(encoding="utf-8")
+        return self._snippet_js
+
+    async def preview(self, url: str, ops: list[dict]) -> PreviewResult:
+        """Opens the page as it is and with the variant applied by the snippet's own code, on desktop
+        and mobile, and measures both. Requests go through the same URL policy as a crawl."""
+        try:
+            await self.policy.check(url)
+        except UrlBlocked as exc:
+            raise CrawlError("blocked", exc.reason) from None
+        started = time.monotonic()
+        selectors = [op["selector"] for op in ops if op.get("op") != "createElement" and op.get("selector")]
+
+        async def run(browser: Browser) -> list[tuple[dict, dict, Viewport]]:
+            out: list[tuple[dict, dict, Viewport]] = []
+            viewports: tuple[Viewport, ...] = ("desktop", "mobile")
+            for viewport in viewports:
+                before = await self._capture(browser, url, viewport, qa_selectors=selectors)
+                after = await self._capture(browser, url, viewport, qa_selectors=selectors, preview_ops=ops)
+                out.append((before, after, viewport))
+            return out
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(channel=self.channel) if self.channel else await p.chromium.launch()
+            try:
+                captures = await asyncio.wait_for(run(browser), timeout=self.limits.total_seconds * 2)
+            except TimeoutError:
+                raise CrawlError("timeout", "preview took too long") from None
+            finally:
+                await browser.close()
+        views, blocked = [], []
+        for before, after, viewport in captures:
+            known = set(before["page_errors"])
+            views.append(
+                ViewportPreview(
+                    viewport=viewport,
+                    before=before["screenshot"],
+                    after=after["screenshot"],
+                    op_results=after["op_results"],
+                    before_qa=before["qa"],
+                    after_qa=after["qa"],
+                    new_errors=[e for e in after["page_errors"] if e not in known],
+                )
+            )
+            blocked += before["blocked"] + after["blocked"]
+        return PreviewResult(url, captures[0][1]["final_url"], views, blocked, int((time.monotonic() - started) * 1000))
 
     async def crawl(self, url: str) -> CrawlResult:
         try:
@@ -157,7 +238,15 @@ class Crawler:
                 raise CrawlError("blocked", f"redirect to {url}: {exc.reason}") from None
         raise CrawlError("navigation", "too many redirects")
 
-    async def _capture(self, browser: Browser, url: str, viewport: Viewport) -> dict:
+    async def _capture(
+        self,
+        browser: Browser,
+        url: str,
+        viewport: Viewport,
+        *,
+        qa_selectors: list[str] | None = None,
+        preview_ops: list[dict] | None = None,
+    ) -> dict:
         limits = self.limits
         blocked: list[BlockedRequest] = []
         count = 0
@@ -210,10 +299,16 @@ class Crawler:
         try:
             # Audits must see the original page, and the crawler must never count as a visitor.
             await context.add_init_script("window.openframeDisabled = true;")
+            if preview_ops is not None:
+                # The variant is applied by the snippet's own code, exactly as real visitors get it.
+                await context.add_init_script(f"window.openframePreview = {{ops: {json.dumps(preview_ops)}}};")
+                await context.add_init_script(self.snippet_js)
             await context.route("**/*", handle)
             await context.route_web_socket("**", lambda ws: ws.close())
             url = await self._resolve_redirects(context, url)
             page = await context.new_page()
+            page_errors: list[str] = []
+            page.on("pageerror", lambda exc: page_errors.append(str(exc)[:300]))
             try:
                 response = await page.goto(url, wait_until="load", timeout=limits.navigation_timeout_ms)
             except Exception as exc:  # noqa: BLE001 - surfaced as a typed crawl error
@@ -222,6 +317,23 @@ class Crawler:
                 await page.wait_for_load_state("networkidle", timeout=3000)
             except Exception:  # noqa: BLE001, S110 - busy pages never go idle; the snapshot is still useful
                 pass
+            op_results: list[dict] = []
+            if preview_ops is not None:
+                try:
+                    await page.wait_for_function(
+                        "() => window.openframePreview && window.openframePreview.done", timeout=5000
+                    )
+                    op_results = await page.evaluate("() => window.openframePreview.results")
+                except Exception:  # noqa: BLE001 - reported as unapplied ops
+                    op_results = [
+                        {"index": i, "ok": False, "reason": "the preview did not run"} for i in range(len(preview_ops))
+                    ]
+            device_width = VIEWPORTS[viewport]["viewport"]["width"]
+            qa = (
+                await page.evaluate(QA_MEASURE_JS, {"selectors": qa_selectors, "width": device_width})
+                if qa_selectors is not None
+                else {}
+            )
             data = await page.evaluate(MEASURE_JS, limits.max_elements)
             vw, vh = VIEWPORTS[viewport]["viewport"]["width"], VIEWPORTS[viewport]["viewport"]["height"]
             height = max(1, min(int(data["metrics"]["page_height"]), vh * limits.max_screens))
@@ -239,6 +351,9 @@ class Crawler:
                 "screenshot": ScreenshotData(viewport, viewport, width, real_height, png),
                 "blocked": blocked,
                 "requests": count,
+                "op_results": op_results,
+                "qa": qa,
+                "page_errors": page_errors,
             }
         finally:
             await context.close()

@@ -255,6 +255,49 @@ class Thread(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+# ---- Milestones 4 to 6: variants, lessons ------------------------------------------------------------
+
+
+class VariantRow(Base):
+    """A variant the Builder wrote, linked back to its hypothesis and findings, with QA's verdict."""
+
+    __tablename__ = "variants"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    hypothesis_id: Mapped[str] = mapped_column(String(64))
+    finding_ids: Mapped[list] = mapped_column(JSONB)
+    revision: Mapped[int] = mapped_column(Integer)
+    ops: Mapped[list] = mapped_column(JSONB)
+    rationale: Mapped[str] = mapped_column(Text)
+    #: built, passed, failed
+    status: Mapped[str] = mapped_column(String(16))
+    qa_checks: Mapped[list] = mapped_column(JSONB, default=list)
+    qa_reasons: Mapped[list] = mapped_column(JSONB, default=list)
+    #: {viewport: path} before and after the change
+    screenshots: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Lesson(Base):
+    """What a concluded experiment taught. Simulated lessons are kept apart from real evidence."""
+
+    __tablename__ = "lessons"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    site_id: Mapped[str] = mapped_column(String(64))
+    experiment_id: Mapped[str] = mapped_column(String(64))
+    mode: Mapped[str] = mapped_column(String(16))
+    heuristic: Mapped[str] = mapped_column(String(64))
+    page_type: Mapped[str] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(32))
+    #: Median relative lift and the chance the variant beat control, from the Analyst.
+    lift: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p_beat_control: Mapped[float | None] = mapped_column(Float, nullable=True)
+    summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 def make_engine(url: str) -> Engine:
     return create_engine(url, pool_pre_ping=True)
 

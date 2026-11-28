@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from openframe.schemas.evidence import ConfidenceProfile, Finding, PredictedEffect
-from openframe.schemas.ops import DomOp, ExperimentMode
+from openframe.schemas.ops import DomOp, ExperimentMode, Goal
 
 SCHEMA_VERSION: Literal[1] = 1
 
@@ -69,10 +69,29 @@ class _Payload(BaseModel):
 # ---- payloads, in workflow order ---------------------------------------------------------------
 
 
+class SimulationSpec(_Payload):
+    """Hidden truth for simulation mode: the rates the generated visitors convert at. Shown on the
+    dashboard as simulation inputs, never presented as measured behavior."""
+
+    baseline_rate: Annotated[float, Field(gt=0, lt=1)] = 0.10
+    #: Relative lift of each variant over control, in the order the variants are built.
+    lifts: Annotated[list[Annotated[float, Field(ge=-0.9, le=5)]], Field(max_length=3)] = Field(
+        default_factory=lambda: [0.15]
+    )
+    visitors_per_tick: Annotated[int, Field(ge=10, le=5000)] = 200
+    #: Every other block of ticks converts this much better for all arms (shows why epochs matter).
+    drift: Annotated[float, Field(ge=0, le=2)] = 0.0
+
+
 class ProjectCreated(_Payload):
     site_id: Ref
     start_url: Annotated[str, Field(min_length=1, max_length=2000)]
     goal_metric: Ref
+    #: The conversion the experiment measures (click, submit or pageview).
+    goal: Goal
+    #: real: the snippet on the live site. simulation: generated visitors, always labeled as such.
+    mode: ExperimentMode = "real"
+    simulation: SimulationSpec | None = None
     constraints: list[Text] = Field(default_factory=list, max_length=20)
 
 
@@ -157,6 +176,8 @@ class HypothesisProposed(_Payload):
 class VariantBuilt(_Payload):
     variant_id: Ref
     hypothesis_id: Ref
+    #: The verified findings behind the hypothesis: the evidence chain continues into the experiment.
+    finding_ids: Annotated[list[Ref], Field(min_length=1, max_length=10)]
     revision: Annotated[int, Field(ge=0, le=2)]
     ops: Annotated[list[DomOp], Field(min_length=1, max_length=30)]
 
@@ -241,16 +262,28 @@ class EpochCounts(_Payload):
     variants: dict[str, VariantCounts]
 
 
+class LiftEstimate(_Payload):
+    median: float
+    low: float
+    high: float
+
+
 class ResultsUpdate(_Payload):
     experiment_id: Ref
+    mode: ExperimentMode
     per_epoch: list[EpochCounts]
     per_variant: dict[str, VariantCounts]
     p_beat_control: dict[str, Annotated[float, Field(ge=0, le=1)]]
+    #: Relative lift over control, 95% credible interval. An estimate, not a proof.
+    lift: dict[str, LiftEstimate]
+    allocation: dict[str, Annotated[float, Field(ge=0, le=100)]]
     srm_ok: bool
+    decision: Text
 
 
 class ExperimentConcluded(_Payload):
     experiment_id: Ref
+    mode: ExperimentMode
     outcome: Literal["winner", "no_difference", "guardrail_stop", "max_duration"]
     stop_rule: Ref
     summary: Text
@@ -258,6 +291,7 @@ class ExperimentConcluded(_Payload):
 
 class LearningSaved(_Payload):
     lesson_id: Ref
+    mode: ExperimentMode
     heuristic: Ref
     page_type: Ref
     effect: Text

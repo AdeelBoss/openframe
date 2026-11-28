@@ -154,7 +154,10 @@ class ScriptedAgent:
         if self.invalid_output > 0:
             self.invalid_output -= 1
             return [
-                ctx.emit("variant.built", {"variant_id": "v", "hypothesis_id": "h", "revision": 0, "ops": []})
+                ctx.emit(
+                    "variant.built",
+                    {"variant_id": "v", "hypothesis_id": "h", "finding_ids": ["f_1"], "revision": 0, "ops": []},
+                )
             ]  # ops can't be empty
         if self.actor == "builder":
             (hid,) = ctx.input_refs
@@ -164,7 +167,7 @@ class ScriptedAgent:
             return [
                 ctx.emit(
                     "variant.built",
-                    {"variant_id": vid, "hypothesis_id": hid, "revision": 0, "ops": [op]},
+                    {"variant_id": vid, "hypothesis_id": hid, "finding_ids": ["f_1"], "revision": 0, "ops": [op]},
                     correlation=hid,
                 )
             ]
@@ -206,6 +209,7 @@ class ScriptedAgent:
                     "experiment.concluded",
                     {
                         "experiment_id": "exp_hero",
+                        "mode": "real",
                         "outcome": "winner",
                         "stop_rule": "p_beat_control",
                         "summary": "B beat control.",
@@ -218,6 +222,7 @@ class ScriptedAgent:
                     "learning.saved",
                     {
                         "lesson_id": "les_1",
+                        "mode": "real",
                         "heuristic": "single_primary_action",
                         "page_type": "home",
                         "effect": "+8% clicks",
@@ -232,3 +237,46 @@ def downstream(**overrides: ScriptedAgent) -> list[ScriptedAgent]:
     agents = {name: ScriptedAgent(name) for name in ("builder", "qa_guard", "launcher", "analyst", "librarian")}
     agents.update(overrides)
     return list(agents.values())
+
+
+# ---- Milestones 4 to 6 --------------------------------------------------------------------------------
+
+from openframe.agents.builder import BuildInput, BuildOutput
+from openframe.browser.crawler import PreviewResult, ViewportPreview
+
+
+class ScriptedBuilder:
+    """A BuilderModel returning scripted variants in order (the last one repeats). Records its inputs."""
+
+    def __init__(self, *variants: list[dict]) -> None:
+        self.variants = list(variants) or [
+            [{"op": "setText", "selector": "#headline", "text": "Fresh beans, roasted Monday"}]
+        ]
+        self.inputs: list[BuildInput] = []
+
+    async def build(self, data: BuildInput) -> BuildOutput:
+        self.inputs.append(data)
+        ops = self.variants.pop(0) if len(self.variants) > 1 else self.variants[0]
+        return BuildOutput(ops=ops, rationale="Scripted for the test.")
+
+
+class CleanPreviewer:
+    """A previewer reporting a clean change on both viewports (for tests without a browser)."""
+
+    async def preview(self, url: str, ops: list[dict]) -> PreviewResult:
+        shot = ScreenshotData("x", "desktop", 10, 10, PNG)
+        qa = {
+            "overflow": False,
+            "page_width": 390,
+            "viewport_width": 390,
+            "overlaps": [],
+            "offscreen": [],
+            "low_contrast": [],
+        }
+        views = [
+            ViewportPreview(
+                v, shot, shot, [{"index": i, "ok": True, "changed": 1} for i in range(len(ops))], qa, qa, []
+            )  # type: ignore[arg-type]
+            for v in ("desktop", "mobile")
+        ]
+        return PreviewResult(url, url, views, [], 5)

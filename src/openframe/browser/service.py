@@ -21,7 +21,15 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from openframe.browser.crawler import BlockedRequest, Crawler, CrawlError, CrawlResult, ScreenshotData
+from openframe.browser.crawler import (
+    BlockedRequest,
+    Crawler,
+    CrawlError,
+    CrawlResult,
+    PreviewResult,
+    ScreenshotData,
+    ViewportPreview,
+)
 from openframe.security.urls import UrlPolicy
 
 #: Only one crawl at a time per container keeps memory predictable.
@@ -31,6 +39,66 @@ _SLOTS = asyncio.Semaphore(int(os.environ.get("OPENFRAME_BROWSER_CONCURRENCY", "
 class CrawlIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class PreviewIn(CrawlIn):
+    ops: Annotated[list[dict], Field(min_length=1, max_length=30)]
+
+
+def _shot(s: ScreenshotData) -> dict:
+    return {
+        "id": s.id,
+        "viewport": s.viewport,
+        "width": s.width,
+        "height": s.height,
+        "png": base64.b64encode(s.png).decode(),
+    }
+
+
+def _unshot(d: dict) -> ScreenshotData:
+    return ScreenshotData(d["id"], d["viewport"], d["width"], d["height"], base64.b64decode(d["png"]))
+
+
+def preview_to_json(r: PreviewResult) -> dict:
+    return {
+        "url": r.url,
+        "final_url": r.final_url,
+        "viewports": [
+            {
+                "viewport": v.viewport,
+                "before": _shot(v.before),
+                "after": _shot(v.after),
+                "op_results": v.op_results,
+                "before_qa": v.before_qa,
+                "after_qa": v.after_qa,
+                "new_errors": v.new_errors,
+            }
+            for v in r.viewports
+        ],
+        "blocked": [{"url": b.url, "reason": b.reason} for b in r.blocked],
+        "duration_ms": r.duration_ms,
+    }
+
+
+def preview_from_json(d: dict) -> PreviewResult:
+    return PreviewResult(
+        url=d["url"],
+        final_url=d["final_url"],
+        viewports=[
+            ViewportPreview(
+                v["viewport"],
+                _unshot(v["before"]),
+                _unshot(v["after"]),
+                v["op_results"],
+                v["before_qa"],
+                v["after_qa"],
+                v["new_errors"],
+            )
+            for v in d["viewports"]
+        ],
+        blocked=[BlockedRequest(b["url"], b["reason"]) for b in d["blocked"]],
+        duration_ms=d["duration_ms"],
+    )
 
 
 def result_to_json(r: CrawlResult) -> dict:
@@ -97,6 +165,17 @@ def create_browser_app(crawler: Crawler | None = None, token: str | None = None)
                 return JSONResponse({"kind": exc.kind, "detail": exc.detail}, status_code=422)
         return JSONResponse(result_to_json(result))
 
+    @app.post("/preview")
+    async def preview(body: PreviewIn, authorization: Annotated[str | None, Header()] = None) -> JSONResponse:
+        if not authorization or not secrets.compare_digest(authorization, f"Bearer {token}"):
+            raise HTTPException(401, "missing or wrong token")
+        async with _SLOTS:
+            try:
+                result = await crawler.preview(body.url, body.ops)
+            except CrawlError as exc:
+                return JSONResponse({"kind": exc.kind, "detail": exc.detail}, status_code=422)
+        return JSONResponse(preview_to_json(result))
+
     return app
 
 
@@ -108,10 +187,10 @@ class HttpCrawler:
         self.token = token or os.environ.get("OPENFRAME_BROWSER_TOKEN", "dev-browser-token")
         self.timeout = timeout
 
-    def _post(self, url: str) -> dict:
+    def _post(self, url: str, path: str = "/crawl", extra: dict | None = None) -> dict:
         req = urllib.request.Request(
-            f"{self.base_url}/crawl",
-            data=json.dumps({"url": url}).encode(),
+            f"{self.base_url}{path}",
+            data=json.dumps({"url": url, **(extra or {})}).encode(),
             method="POST",
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
         )
@@ -128,3 +207,6 @@ class HttpCrawler:
 
     async def crawl(self, url: str) -> CrawlResult:
         return result_from_json(await asyncio.to_thread(self._post, url))
+
+    async def preview(self, url: str, ops: list[dict]) -> PreviewResult:
+        return preview_from_json(await asyncio.to_thread(self._post, url, "/preview", {"ops": ops}))

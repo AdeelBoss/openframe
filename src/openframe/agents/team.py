@@ -18,10 +18,10 @@ from openframe.agents.runtime import AgentError, FailureKind, TaskContext
 from openframe.agents.strategist import Strategist, StrategyInput
 from openframe.browser.crawler import CrawlError
 from openframe.bus import Handler, Outcome
-from openframe.db import FindingRow, Project, Snapshot, Thread
+from openframe.db import FindingRow, Lesson, Project, Snapshot, Thread
 from openframe.pipeline.scan import Crawls, _unique_ids
 from openframe.schemas.events import Envelope
-from openframe.schemas.evidence import PageSnapshot, Screenshot, Verified, validate_finding
+from openframe.schemas.evidence import HypothesisPrior, PageSnapshot, Screenshot, Verified, validate_finding
 from openframe.store import ScanStore
 
 
@@ -184,12 +184,23 @@ class StrategistAgent:
             ]
             snap = s.get(Snapshot, snapshot_id)
             metrics = dict(snap.metrics) if snap else {}
+            lessons = [
+                {
+                    "heuristic": x.heuristic,
+                    "page_type": x.page_type,
+                    "outcome": x.outcome,
+                    "summary": x.summary,
+                    "mode": x.mode,
+                }
+                for x in s.scalars(select(Lesson).where(Lesson.site_id == project.site_id).order_by(Lesson.created_at))
+            ]
         data = StrategyInput(
             goal_metric=project.goal_metric,
             constraints=list(project.data.get("constraints", [])),
             findings=[{"finding": r.data, "confidence": r.confidence} for r in verified],
             metrics=metrics,
             threads=thread_data,
+            lessons=lessons,
         )
         result = await self.strategist.plan(data)
         if result.question is not None:
@@ -247,7 +258,16 @@ def validator_handler(sessions: sessionmaker) -> Handler:
                 [Screenshot(x["id"], x["viewport"], x["width"], x["height"]) for x in snap.screenshots],
                 snap.metrics,
             )
-            result = validate_finding({**finding, "page_url": snap.final_url}, page)
+            # The hypothesis prior counts real experiments only: simulated lessons are never evidence.
+            past = s.scalars(
+                select(Lesson).where(Lesson.mode == "real", Lesson.heuristic == finding.get("heuristic", ""))
+            ).all()
+            prior = (
+                HypothesisPrior(similar_tests=len(past), wins=sum(x.outcome == "winner" for x in past))
+                if past
+                else None
+            )
+            result = validate_finding({**finding, "page_url": snap.final_url}, page, prior=prior)
             attempt = min(
                 2,
                 (

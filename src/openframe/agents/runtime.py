@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -18,7 +19,7 @@ from typing import Any, Literal, Protocol
 from pydantic import ValidationError
 from sqlalchemy.orm import sessionmaker
 
-from openframe.bus import Handler, Outcome
+from openframe.bus import Handler, Outcome, publish
 from openframe.db import Task
 from openframe.schemas.events import Envelope
 
@@ -42,6 +43,22 @@ class TaskContext:
     task: Task
     result_refs: list[str] = field(default_factory=list)
     summary: str = ""
+    publisher: Callable[[list[Envelope]], None] | None = None
+    sessions: sessionmaker | None = None
+
+    def publish_now(self, *envelopes: Envelope) -> None:
+        """Sends interim events before the task ends (e.g. the Analyst's results updates), through
+        the outbox like everything else."""
+        if self.publisher:
+            self.publisher(list(envelopes))
+
+    def still_running(self) -> bool:
+        """False once the Orchestrator has moved on (superseded, cancelled, timed out)."""
+        if self.sessions is None:
+            return True
+        with self.sessions() as s:
+            task = s.get(Task, self.task.id)
+            return task is not None and task.status == "running"
 
     @property
     def kind(self) -> str:
@@ -92,7 +109,12 @@ def task_handler(agent: TaskAgent, sessions: sessionmaker) -> Handler:
                 s.expunge(task)
         if task is None or task.status != "running" or task.agent != agent.actor:
             return Outcome()  # superseded, finished, or not ours
-        ctx = TaskContext(agent.actor, env, task)
+
+        def publisher(envelopes: list[Envelope]) -> None:
+            with sessions.begin() as s:
+                publish(s, *envelopes)
+
+        ctx = TaskContext(agent.actor, env, task, publisher=publisher, sessions=sessions)
 
         def failed(kind: FailureKind, detail: str, retryable: bool) -> Outcome:
             log.warning("%s: %s task %s failed: %s: %s", agent.actor, task.kind, task.id, kind, detail)

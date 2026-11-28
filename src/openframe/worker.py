@@ -109,6 +109,9 @@ class Worker:
 
 def build_worker(settings: Settings | None = None) -> Worker:
     from openframe.agents.auditor import ClaudeAuditor
+    from openframe.agents.builder import BuilderAgent, ClaudeBuilder
+    from openframe.agents.experiments import AnalystAgent, LauncherAgent, LibrarianAgent, Simulator
+    from openframe.agents.qa import ClaudeClaimReviewer, QAAgent
     from openframe.agents.strategist import ClaudeStrategist
     from openframe.agents.team import AuditorAgent, ScoutAgent, StrategistAgent, validator_handler
     from openframe.browser.crawler import Crawler
@@ -121,11 +124,24 @@ def build_worker(settings: Settings | None = None) -> Worker:
     scans = ScanStore(sessions, settings.data_dir)
     browser_url = os.environ.get("OPENFRAME_BROWSER_URL")
     crawler = HttpCrawler(browser_url) if browser_url else Crawler(channel=settings.browser_channel)
-    agents: list[TaskAgent] = [ScoutAgent(crawler, scans)]
+    # Code agents always run. The model-backed ones need ANTHROPIC_API_KEY.
+    agents: list[TaskAgent] = [
+        ScoutAgent(crawler, scans),
+        LauncherAgent(store),
+        AnalystAgent(store, Simulator(store)),
+        LibrarianAgent(store),
+    ]
+    reviewer = None
     if os.environ.get("ANTHROPIC_API_KEY"):
-        agents += [AuditorAgent(ClaudeAuditor(), sessions), StrategistAgent(ClaudeStrategist(), sessions)]
+        reviewer = ClaudeClaimReviewer()
+        agents += [
+            AuditorAgent(ClaudeAuditor(), sessions),
+            StrategistAgent(ClaudeStrategist(), sessions),
+            BuilderAgent(ClaudeBuilder(), sessions),
+        ]
     else:
-        log.warning("ANTHROPIC_API_KEY is not set: the Auditor and Strategist are not running")
+        log.warning("ANTHROPIC_API_KEY is not set: the Auditor, Strategist and Builder are not running")
+    agents.append(QAAgent(crawler, sessions, settings.data_dir, reviewer))
 
     def pause(site_id: str, experiment_id: str) -> None:
         store.set_status(site_id, experiment_id, "paused")

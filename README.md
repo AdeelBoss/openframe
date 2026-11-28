@@ -12,9 +12,9 @@ Blueprint: architecture, event catalog, state machine and milestones are in the 
 | 1. Live snippet foundation | **Passing** — 17 browser tests |
 | 2. Website intelligence (Scout, Auditor, validator) | **Passing** — 14 tests; the real-Claude audit test runs once `ANTHROPIC_API_KEY` is set |
 | 3. Agent collaboration (Redis Streams + outbox, state machine) | **Passing** — 25 tests against Postgres and Redis |
-| 4. Builder and QA | Not started |
-| 5. Approval and experiments (fixed split) | Partly: publish, pause, versioned attribution |
-| 6. Competition demo (simulator, Analyst, Librarian) | Not started |
+| 4. Builder and QA | **Passing** — 2 browser tests + unit tests |
+| 5. Approval and experiments (fixed split) | **Passing** — 5 tests, one in a real browser |
+| 6. Competition demo (simulator, Analyst, Librarian) | **Passing** — 4 tests + 9 statistics validation tests |
 
 ## Stack
 
@@ -37,6 +37,10 @@ Redis Streams, Playwright, pytest. The snippet is dependency-free JavaScript.
 | `src/openframe/orchestrator.py` | The project state machine |
 | `src/openframe/agents/runtime.py`, `team.py` | How agents run tasks; Scout, Auditor, Strategist, validator |
 | `src/openframe/worker.py` | One process: relay, Orchestrator, sweeper, validator, agents |
+| `src/openframe/agents/builder.py` | Builder (Claude): structured page changes, checked before they leave |
+| `src/openframe/agents/qa.py` | QA Guard: previews on desktop and mobile; optional Claude claim check |
+| `src/openframe/agents/experiments.py` | Launcher, Analyst + simulator, Librarian (all code, no model) |
+| `src/openframe/stats.py` | Bayesian analysis stratified by epoch, SRM, stopping rules, allocation |
 | `src/openframe/api/app.py` | HTTP API |
 | `src/openframe/store.py`, `db.py` | Data access and tables; migrations in `migrations/` |
 | `tests/unit`, `tests/acceptance` | Unit tests; milestone acceptance tests in a real browser |
@@ -72,6 +76,34 @@ After changing the allowlists in `ops.py`, run `uv run python -m openframe.tools
 Ports 15432 and 16379 avoid Windows' reserved port ranges and other local Redis containers. Override
 them with `OPENFRAME_PG_PORT` and `OPENFRAME_REDIS_PORT`. Set `OPENFRAME_ADMIN_TOKEN` and
 `OPENFRAME_PUBLIC_URL` for anything other than local development.
+
+## The competition demo
+
+```sh
+export ANTHROPIC_API_KEY=...          # the Auditor, Strategist and Builder run on claude-opus-5-5
+docker compose up -d --build          # postgres, redis, api, browser, worker, demo
+uv run python -m openframe.tools.demo # simulation (minutes); --mode real waits for real visitors
+```
+
+Open the printed agent-room link (admin token `dev-token`). You'll see the Scout crawl the demo store
+(http://localhost:4300, a separate container with the real snippet tag), the Auditor's findings verified
+or rejected by the validator, the Strategist's hypotheses, the Builder's variant and QA Guard's
+before/after previews on desktop and mobile. **Approve** it in the room; the Launcher publishes it with
+an even split. In simulation mode the Analyst then runs generated visitors with known conversion rates
+(labeled SIMULATED everywhere), shows the estimate with its 95% interval, shifts traffic within the
+rules, concludes, and the Librarian saves a lesson the next round's Strategist sees.
+
+Which agents are models: only the Auditor, Strategist and Builder (and QA Guard's optional claim check).
+QA Guard's layout checks, the Launcher, the Analyst's statistics and the Librarian are plain code.
+
+Statistics (validated in `tests/unit/test_stats.py` on data with a known answer: A/A, known lift,
+Simpson trap, SRM): Bayesian beta-binomial per allocation epoch, combined with the same epoch weights for
+every arm; a winner needs at least 200 visitors and 50 conversions per arm, a 95% chance of beating
+control, a median lift of 5% or more, and a 95% interval entirely above zero; real experiments also run
+at least 7 days. Adaptive allocation (on in simulation, off for real experiments by default) starts after
+a burn-in, keeps every arm at 20% or more and moves at most 10 points per update; visitors keep their
+first variant. Simulated traffic can only enter simulation experiments, and simulated lessons never
+count as evidence for real hypotheses.
 
 ## Run a project (Milestone 3)
 

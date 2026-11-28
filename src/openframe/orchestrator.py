@@ -166,6 +166,10 @@ class Orchestrator:
             state="CREATED",
             data={
                 "constraints": p.get("constraints", []),
+                "mode": p.get("mode", "real"),
+                "goal": p.get("goal"),
+                "simulation": p.get("simulation"),
+                "results": None,
                 "snapshot_id": None,
                 "findings": {},
                 "audit_round": 1,
@@ -693,6 +697,7 @@ class Orchestrator:
         if project.state == "BUILDING" and p["hypothesis_id"] == d["chosen"]:
             d["variants"][p["variant_id"]] = {
                 "hypothesis": p["hypothesis_id"],
+                "finding_ids": p["finding_ids"],
                 "revision": d["revision"],
                 "status": "built",
             }
@@ -753,6 +758,14 @@ class Orchestrator:
                 [env.id],
             )
         )
+
+    def _on_results_update(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        if project.state in ("EXPERIMENT_RUNNING", "ANALYZING"):
+            p = env.payload
+            project.data["results"] = {
+                k: p[k] for k in ("mode", "per_variant", "p_beat_control", "lift", "allocation", "srm_ok", "decision")
+            }
+            project.data["results"]["epochs"] = len(p["per_epoch"])
 
     def _on_experiment_concluded(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
         if project.state in ("EXPERIMENT_RUNNING", "ANALYZING"):

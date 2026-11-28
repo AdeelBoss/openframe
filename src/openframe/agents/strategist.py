@@ -35,6 +35,8 @@ class StrategyInput:
     metrics: dict[str, float]
     #: Questions already asked: [{thread_id, kind, ask, rounds, exchanges: [{question, answer}]}]
     threads: list[dict] = field(default_factory=list)
+    #: Lessons from earlier experiments on this site: [{heuristic, page_type, outcome, summary, mode}]
+    lessons: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -90,6 +92,8 @@ about one web page into at most {MAX_HYPOTHESES} hypotheses for A/B tests, ranke
   interpretation support is high, medium or low, and its hypothesis is untested unless past tests exist.
   Do not inflate it.
 - Respect the constraints the site owner set.
+- Use lessons from earlier experiments on this site. Lessons with mode "simulation" came from generated
+  traffic: they show how the system works, not how real visitors behave, so never treat them as evidence.
 
 If one finding is unclear enough that you would be guessing, set ask_question to true and ask the Auditor one
 specific question instead of proposing hypotheses (leave hypotheses empty). Kinds: request_evidence (show me

@@ -80,6 +80,8 @@ services:
     build: { context: ., target: browser }
     environment:
       OPENFRAME_BROWSER_TOKEN: ${OPENFRAME_BROWSER_TOKEN:-dev-browser-token}
+      # The demo store is the only private address the browser may reach.
+      OPENFRAME_CRAWL_ALLOW_HOSTS: demo:80
     networks: [crawl]
     # Published on localhost only, so local tools can use it during development.
     ports: ["127.0.0.1:4100:4100"]
@@ -88,6 +90,14 @@ services:
     pids_limit: 512
     read_only: true
     tmpfs: [/tmp, /home/openframe]
+
+  # The demo coffee store as a separate website (another origin, like a customer's), with the real
+  # snippet tag. Visit http://localhost:4300; the Scout reaches it as http://demo/.
+  demo:
+    image: nginx:1.27-alpine
+    volumes: [./docker/demo-site:/usr/share/nginx/html:ro]
+    networks: [crawl]
+    ports: ["127.0.0.1:4300:80"]
 
 networks:
   crawl: {}

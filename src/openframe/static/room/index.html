@@ -9,106 +9,209 @@
   @media (prefers-color-scheme: dark) { :root { --bg:#11131b; --panel:#191c27; --fg:#e8eaf2; --muted:#9a9fb5; --line:#2c3040; --accent:#8ea6ff; --ok:#5fd39b; --warn:#f0a25c; --bad:#ff8a80; } }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui, "Segoe UI", sans-serif; }
-  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 60px; }
-  h1 { font-size:1.4rem; margin:0 0 4px; }
+  .wrap { max-width:1150px; margin:0 auto; padding:24px 16px 60px; display:grid; gap:16px; }
+  h1 { font-size:1.4rem; margin:0; } h2 { font-size:1.05rem; margin:0 0 8px; }
   .muted { color:var(--muted); }
-  form { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+  form { display:flex; flex-wrap:wrap; gap:8px; }
   input { padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--fg); min-width:220px; }
-  button { padding:8px 14px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
-  .state { display:flex; flex-wrap:wrap; gap:16px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+  button { padding:8px 14px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; font-weight:600; }
+  button.secondary { background:var(--line); color:var(--fg); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
   .pill { font:600 12px ui-monospace, Consolas, monospace; padding:3px 10px; border-radius:99px; background:var(--line); }
   .pill.ok { color:var(--ok); } .pill.bad { color:var(--bad); } .pill.warn { color:var(--warn); }
-  table { width:100%; border-collapse:collapse; margin-top:16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
-  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .sim { background:var(--warn); color:#fff; font-weight:700; letter-spacing:.04em; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.num { font-variant-numeric: tabular-nums; white-space:nowrap; }
   td.type { font-family: ui-monospace, Consolas, monospace; white-space:nowrap; }
-  td.who { white-space:nowrap; }
   .tablebox { overflow-x:auto; }
-  .decision td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-  .failed td.type { color:var(--bad); }
+  tr.decision td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  tr.failed td.type { color:var(--bad); }
+  .shots { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:10px; margin-top:8px; }
+  .shots figure { margin:0; } .shots img { width:100%; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  figcaption { font-size:12px; color:var(--muted); }
+  ul { margin:4px 0 0; padding-left:18px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>Agent room</h1>
-  <p class="muted">Every message the agents sent for one project, in order. Updates every 2 seconds.</p>
-  <form id="f">
-    <input id="project" placeholder="Project ID (prj_...)" required>
-    <input id="token" type="password" placeholder="Admin token" required>
-    <button>Show</button>
-  </form>
-  <div id="state" class="state" hidden></div>
-  <div class="tablebox"><table id="log" hidden>
-    <thead><tr><th>Time</th><th>From → to</th><th>Event</th><th>Detail</th></tr></thead>
-    <tbody></tbody>
-  </table></div>
+  <div>
+    <h1>Agent room</h1>
+    <p class="muted">Every message the agents sent for one project, the current estimate, and the variants waiting for you. Updates every 2 seconds.</p>
+    <form id="f">
+      <input id="project" placeholder="Project ID (prj_...)" required>
+      <input id="token" type="password" placeholder="Admin token" required>
+      <button>Show</button>
+    </form>
+  </div>
+  <div id="state" class="panel row" hidden></div>
+  <div id="results" class="panel" hidden></div>
+  <div id="variants" class="panel" hidden></div>
+  <div class="panel tablebox" id="logbox" hidden>
+    <h2>Messages</h2>
+    <table id="log"><thead><tr><th>Time</th><th>From → to</th><th>Event</th><th>Detail</th></tr></thead><tbody></tbody></table>
+  </div>
 </div>
 <script>
 (function () {
   var f = document.getElementById("f"), pid = document.getElementById("project"), tok = document.getElementById("token");
   try { tok.value = sessionStorage.getItem("of_token") || ""; } catch (e) {}
   if (location.hash.length > 1) pid.value = location.hash.slice(1);
-  var timer = null;
+  var timer = null, shownVariants = "", images = {};
 
-  function text(el, value) { el.textContent = value; return el; }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+  function pct(x, digits) { return (x * 100).toFixed(digits === undefined ? 1 : digits) + "%"; }
+  function signed(x) { return (x >= 0 ? "+" : "") + pct(x); }
+  function headers() { return { Authorization: "Bearer " + tok.value }; }
+
   function detail(m) {
     var p = m.payload;
     switch (m.type) {
-      case "task.assigned": return p.kind + " (attempt " + p.attempt + ")" + (p.input_refs.length ? " · " + p.input_refs.join(", ") : "");
+      case "task.assigned": return p.kind + " (attempt " + p.attempt + ")";
       case "task.completed": return p.kind + (p.summary ? " · " + p.summary : "");
       case "task.failed": return p.error_kind + (p.retryable ? " (retryable)" : "") + " · " + p.detail;
       case "site.crawled": return p.url + " · " + p.screenshots.length + " screenshots";
       case "finding.proposed": return p.finding.id + " · " + p.finding.observation;
-      case "finding.verified": return p.finding_id + " · interpretation " + p.confidence.interpretation;
+      case "finding.verified": return p.finding_id + " · interpretation " + p.confidence.interpretation + ", hypothesis " + p.confidence.hypothesis.status;
       case "finding.rejected": return p.finding_id + " · " + p.reasons.join("; ");
       case "hypothesis.proposed": return p.hypothesis_id + " · " + p.statement;
       case "question.asked": return "→ " + p.ask + " (" + p.kind + ", round " + p.round + ") · " + p.question;
       case "question.answered": return p.answer;
+      case "variant.built": return p.variant_id + " · " + p.ops.length + " change(s), for " + p.finding_ids.join(", ");
+      case "qa.passed": return p.variant_id + " · passed " + p.checks.length + " checks";
+      case "qa.failed": return p.variant_id + " · " + p.reasons.join("; ");
+      case "results.update": return (p.mode === "simulation" ? "[SIMULATED] " : "") + p.decision;
+      case "experiment.published": return p.experiment_id + " (" + p.mode + ")";
+      case "experiment.concluded": return (p.mode === "simulation" ? "[SIMULATED] " : "") + p.outcome + " · " + p.summary;
+      case "guardrail.tripped": return p.rule + ": " + p.value + " (limit " + p.threshold + ")";
+      case "learning.saved": return (p.mode === "simulation" ? "[SIMULATED] " : "") + p.heuristic + " · " + p.effect;
       case "decision.recorded": return p.decision + " · " + p.reason;
       default: return JSON.stringify(p).slice(0, 200);
     }
   }
-  async function load() {
-    var headers = { Authorization: "Bearer " + tok.value };
-    try {
-      var [proj, msgs] = await Promise.all([
-        fetch("/v1/projects/" + encodeURIComponent(pid.value), { headers: headers }).then(function (r) { return r.json(); }),
-        fetch("/v1/projects/" + encodeURIComponent(pid.value) + "/messages", { headers: headers }).then(function (r) { return r.json(); }),
-      ]);
-    } catch (e) { return; }
+
+  function renderState(proj) {
     var st = document.getElementById("state");
-    st.hidden = false;
-    st.replaceChildren();
-    if (proj.state) {
-      var cls = { LEARNING_SAVED: "ok", FAILED: "bad", CANCELLED: "bad", AWAITING_APPROVAL: "warn" }[proj.state] || "";
-      var pill = text(document.createElement("span"), proj.state); pill.className = "pill " + cls;
-      st.append(pill, text(document.createElement("span"), proj.start_url));
-      if (proj.failure_reason) st.append(text(document.createElement("span"), "Reason: " + proj.failure_reason));
-      if (proj.data && proj.data.waiting_for) st.append(text(document.createElement("span"), "Waiting for " + proj.data.waiting_for));
-    } else {
-      st.append(text(document.createElement("span"), proj.detail || "Project not found yet."));
+    st.hidden = false; st.replaceChildren();
+    if (!proj.state) { st.append(el("span", proj.detail || "Project not found yet.")); return; }
+    var cls = { LEARNING_SAVED: "ok", FAILED: "bad", CANCELLED: "bad", AWAITING_APPROVAL: "warn" }[proj.state] || "";
+    st.append(el("span", proj.state, "pill " + cls));
+    if (proj.data.mode === "simulation") st.append(el("span", "SIMULATED", "pill sim"));
+    st.append(el("span", proj.start_url));
+    if (proj.failure_reason) st.append(el("span", "Reason: " + proj.failure_reason));
+    if (proj.data.waiting_for) st.append(el("span", "Waiting for " + proj.data.waiting_for));
+  }
+
+  function renderResults(proj) {
+    var box = document.getElementById("results"), r = proj.data.results;
+    box.hidden = !r; if (!r) return;
+    box.replaceChildren();
+    var h = el("h2", "Current estimate ");
+    if (r.mode === "simulation") h.append(el("span", "SIMULATED: generated visitors, not real behavior", "pill sim"));
+    box.append(h, el("p", r.decision));
+    var t = el("table"), head = el("tr");
+    ["Variant", "Visitors", "Conversions", "Rate", "Chance it beats control", "Lift (95% interval)", "Traffic"].forEach(function (c) { head.append(el("th", c)); });
+    t.append(head);
+    Object.keys(r.per_variant).forEach(function (v) {
+      var c = r.per_variant[v], tr = el("tr");
+      tr.append(el("td", v));
+      tr.append(el("td", String(c.exposures), "num"), el("td", String(c.conversions), "num"), el("td", c.exposures ? pct(c.conversions / c.exposures, 2) : "–", "num"));
+      tr.append(el("td", v in r.p_beat_control ? pct(r.p_beat_control[v], 0) : "–", "num"));
+      var l = r.lift[v];
+      tr.append(el("td", l ? signed(l.median) + " (" + signed(l.low) + " to " + signed(l.high) + ")" : "–", "num"));
+      tr.append(el("td", (r.allocation[v] || 0).toFixed(1) + "%", "num"));
+      t.append(tr);
+    });
+    box.append(t, el("p", r.epochs + " allocation epoch(s). These are estimates with uncertainty, not proof.", "muted"));
+  }
+
+  async function image(vid, name) {
+    var key = vid + "/" + name;
+    if (!images[key]) {
+      var res = await fetch("/v1/variants/" + vid + "/screenshots/" + name, { headers: headers() });
+      if (!res.ok) return null;
+      images[key] = URL.createObjectURL(await res.blob());
     }
-    var table = document.getElementById("log"), body = table.querySelector("tbody");
-    table.hidden = false;
-    body.replaceChildren();
+    return images[key];
+  }
+
+  async function renderVariants(proj) {
+    var box = document.getElementById("variants");
+    var list = (proj.variants || []).filter(function (v) { return v.status !== "built"; });
+    var signature = JSON.stringify(list.map(function (v) { return [v.id, v.status]; })) + proj.state;
+    if (signature === shownVariants) return;
+    shownVariants = signature;
+    box.hidden = !list.length; box.replaceChildren();
+    if (!list.length) return;
+    box.append(el("h2", "Variants"));
+    for (var i = 0; i < list.length; i++) {
+      var v = list[i], section = el("div");
+      var head = el("div", "", "row");
+      head.append(el("strong", v.id), el("span", v.status, "pill " + (v.status === "passed" ? "ok" : "bad")), el("span", "revision " + v.revision + " · for " + v.finding_ids.join(", "), "muted"));
+      section.append(head, el("p", v.rationale, "muted"));
+      if (v.qa_reasons.length) { var ul = el("ul"); v.qa_reasons.forEach(function (r) { ul.append(el("li", r)); }); section.append(el("div", "QA Guard rejected it:"), ul); }
+      var shots = el("div", "", "shots");
+      for (var n of ["desktop_before", "desktop_after", "mobile_before", "mobile_after"]) {
+        if (v.screenshots.indexOf(n) === -1) continue;
+        var fig = el("figure"), img = el("img"); img.alt = v.id + " " + n.replace("_", " ");
+        img.src = (await image(v.id, n)) || "";
+        fig.append(img, el("figcaption", n.replace("_", ", ")));
+        shots.append(fig);
+      }
+      section.append(shots);
+      box.append(section);
+    }
+    if (proj.state === "AWAITING_APPROVAL") {
+      var passed = list.filter(function (v) { return v.status === "passed" && v.revision === proj.data.revision; }).map(function (v) { return v.id; });
+      var actions = el("div", "", "row");
+      var yes = el("button", "Approve and publish"), no = el("button", "Decline", "secondary");
+      yes.onclick = function () { decide("approve", passed); };
+      no.onclick = function () { decide("deny", passed); };
+      actions.append(yes, no, el("span", "Nothing goes live without your approval.", "muted"));
+      box.append(actions);
+    }
+  }
+
+  async function decide(action, ids) {
+    await fetch("/v1/projects/" + encodeURIComponent(pid.value) + "/" + action, {
+      method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, headers()), body: JSON.stringify({ variant_ids: ids }),
+    });
+    shownVariants = "";
+    load();
+  }
+
+  function renderLog(msgs) {
+    var box = document.getElementById("logbox"), body = box.querySelector("tbody");
+    box.hidden = false; body.replaceChildren();
     (msgs.messages || []).forEach(function (m) {
-      var tr = document.createElement("tr");
+      var tr = el("tr");
       if (m.type === "decision.recorded") tr.className = "decision";
-      if (m.type === "task.failed") tr.className = "failed";
-      var t = text(document.createElement("td"), new Date(m.created_at).toLocaleTimeString());
-      var who = text(document.createElement("td"), m.producer + " → " + (m.to || "all")); who.className = "who";
-      var ty = text(document.createElement("td"), m.type); ty.className = "type";
-      tr.append(t, who, ty, text(document.createElement("td"), detail(m)));
+      if (m.type === "task.failed" || m.type === "qa.failed") tr.className = "failed";
+      tr.append(el("td", new Date(m.created_at).toLocaleTimeString()), el("td", m.producer + " → " + (m.to || "all")), el("td", m.type, "type"), el("td", detail(m)));
       body.append(tr);
     });
   }
+
+  async function load() {
+    try {
+      var [proj, msgs] = await Promise.all([
+        fetch("/v1/projects/" + encodeURIComponent(pid.value), { headers: headers() }).then(function (r) { return r.json(); }),
+        fetch("/v1/projects/" + encodeURIComponent(pid.value) + "/messages", { headers: headers() }).then(function (r) { return r.json(); }),
+      ]);
+    } catch (e) { return; }
+    renderState(proj);
+    if (proj.state) { renderResults(proj); await renderVariants(proj); }
+    renderLog(msgs);
+  }
+
   f.addEventListener("submit", function (e) {
     e.preventDefault();
     try { sessionStorage.setItem("of_token", tok.value); } catch (err) {}
     location.hash = pid.value;
-    clearInterval(timer);
-    load();
-    timer = setInterval(load, 2000);
+    clearInterval(timer); shownVariants = "";
+    load(); timer = setInterval(load, 2000);
   });
 })();
 </script>

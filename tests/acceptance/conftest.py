@@ -7,7 +7,6 @@ both served from background threads, plus a real browser (on Windows, the instal
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -103,13 +102,6 @@ class CustomerSite:
 
     def __exit__(self, *exc: object) -> None:
         self.httpd.shutdown()
-
-
-@pytest.fixture(scope="session")
-def browser_type_launch_args(browser_type_launch_args: dict) -> dict:
-    if sys.platform == "win32":
-        return {**browser_type_launch_args, "channel": "msedge"}
-    return browser_type_launch_args
 
 
 @pytest.fixture(scope="module")
