@@ -204,6 +204,11 @@ export interface FeedLine {
   agent: string;
   type: string;
   text: string;
+  /** Readable form for the live activity panel (older API versions may not send these). */
+  title?: string;
+  detail?: string;
+  category?: "agents" | "browser" | "qa";
+  tone?: "ok" | "bad" | "warn" | "neutral";
 }
 
 export interface Analysis {

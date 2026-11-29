@@ -293,6 +293,21 @@ class ApprovalRequested(_Payload):
     evidence_chain: list[Ref]
 
 
+class TextEdit(_Payload):
+    #: Index of the op in the current variant whose text the person rewrote.
+    index: Annotated[int, Field(ge=0, le=29)]
+    text: Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class FixRequested(_Payload):
+    """From a finished analysis: build another suggested fix, or adjust one (the person's own words, or
+    their edits to its text). The result is previewed and checked by QA Guard like any variant."""
+
+    hypothesis_id: Ref
+    instructions: Annotated[str, Field(max_length=1000)] = ""
+    edits: Annotated[list[TextEdit], Field(max_length=30)] = Field(default_factory=list)
+
+
 class ApprovalDecision(_Payload):
     variant_ids: Annotated[list[Ref], Field(min_length=1, max_length=3)]
     decided_by: Ref
@@ -434,6 +449,9 @@ CATALOG: dict[str, EventSpec] = {
     "decision.recorded": _spec(DecisionRecorded, {"orchestrator"}, {"dashboard"}, True, "Why something was decided."),
     "approval.requested": _spec(ApprovalRequested, {"orchestrator"}, {"dashboard"}, True, "-> AWAITING_APPROVAL"),
     "approval.granted": _spec(ApprovalDecision, {"api"}, {"orchestrator"}, True, "A user approved. -> APPROVED"),
+    "fix.requested": _spec(
+        FixRequested, {"api"}, {"orchestrator"}, True, "Build or adjust a fix after the report. -> BUILDING"
+    ),
     "approval.denied": _spec(ApprovalDecision, {"api"}, {"orchestrator"}, True, "A user declined. -> STRATEGY"),
     "experiment.published": _spec(ExperimentPublished, {"launcher"}, {"orchestrator", "analyst"}, True, "-> PUBLISHED"),
     "guardrail.tripped": _spec(
@@ -473,6 +491,7 @@ EventType = Literal[
     "decision.recorded",
     "approval.requested",
     "approval.granted",
+    "fix.requested",
     "approval.denied",
     "experiment.published",
     "guardrail.tripped",

@@ -1,167 +1,28 @@
 "use client";
 
-import type { Agent, Analysis, FeedLine, Finding, Hypothesis, Score, Variant, Visitor } from "@/lib/api";
+/** The content of an investigation: what the Scout saw, the visitors' journeys, findings, ideas, and
+ * the variant with its QA history. */
+
+import { useState } from "react";
+
+import { AlertIcon, ChevronIcon, MonitorIcon, PhoneIcon, ShieldIcon } from "@/components/icons";
+import { Card, Pill, SectionTitle, useCountUp, type Tone } from "@/components/investigation";
+import type { Analysis, Finding, Hypothesis, Score, Variant, Visitor } from "@/lib/api";
 import { screenshotUrl, variantShotUrl, visitStepUrl } from "@/lib/api";
-import { useEffect, useRef, useState } from "react";
 
-const STATUS_STYLE: Record<string, string> = {
-  waiting: "text-muted border-line",
-  working: "text-accent border-accent",
-  done: "text-ok border-ok/40",
-  failed: "text-bad border-bad/50",
-  skipped: "text-muted border-line opacity-60",
-};
-const STATUS_LABEL: Record<string, string> = { waiting: "Waiting", working: "Working", done: "Done", failed: "Failed", skipped: "Skipped" };
+// ---- screenshots --------------------------------------------------------------------------------
 
-function StatusIcon({ status }: { status: string }) {
-  if (status === "working")
-    return <span aria-hidden className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />;
-  const glyph = { done: "✓", failed: "✕", skipped: "–", waiting: "○" }[status] ?? "○";
-  return <span aria-hidden className="font-mono text-sm">{glyph}</span>;
-}
-
-export function AgentPipeline({ agents }: { agents: Agent[] }) {
-  return (
-    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-      {agents.map((a, i) => (
-        <li key={a.key} className={`rounded-xl border bg-panel p-3 ${STATUS_STYLE[a.status]}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-xs text-muted">{i + 1}</span>
-            <span className="flex items-center gap-1 text-xs font-medium">
-              <StatusIcon status={a.status} />
-              {STATUS_LABEL[a.status]}
-            </span>
-          </div>
-          <p className="mt-1 font-semibold text-foreground">{a.name}</p>
-          <p className="text-xs leading-snug text-muted">{a.role}</p>
-          {a.detail && <p className="mt-1 text-xs text-foreground/80">{a.detail}</p>}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-export function ScoreCard({ score, previous }: { score: Score; previous?: Analysis["previous_score"] }) {
-  const r = 46;
-  const circ = 2 * Math.PI * r;
-  const color = score.overall >= 80 ? "var(--ok)" : score.overall >= 60 ? "var(--warn)" : "var(--bad)";
-  return (
-    <section className="rounded-2xl border border-line bg-panel p-5">
-      <div className="flex flex-wrap items-baseline gap-2">
-        <h2 className="text-sm font-semibold">Page health</h2>
-        {previous && (
-          <span className={`text-xs ${score.overall > previous.overall ? "text-ok" : score.overall < previous.overall ? "text-bad" : "text-muted"}`}>
-            {previous.overall} → {score.overall} since the analysis of {new Date(previous.created_at).toLocaleString()}
-            {previous.change_applied ? ", before its change was applied" : ""}
-          </span>
-        )}
-      </div>
-      <div className="mt-3 flex items-center gap-5">
-        <svg width="120" height="120" viewBox="0 0 120 120" role="img" aria-label={`Page health ${score.overall} out of 100`}>
-          <circle cx="60" cy="60" r={r} fill="none" stroke="var(--line)" strokeWidth="10" />
-          <circle
-            cx="60"
-            cy="60"
-            r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth="10"
-            strokeLinecap="round"
-            strokeDasharray={`${(score.overall / 100) * circ} ${circ}`}
-            transform="rotate(-90 60 60)"
-            style={{ transition: "stroke-dasharray 600ms ease" }}
-          />
-          <text x="60" y="66" textAnchor="middle" fontSize="28" fontWeight="600" fill="var(--foreground)">
-            {score.overall}
-          </text>
-        </svg>
-        <div className="min-w-0 flex-1 space-y-1.5">
-          {Object.entries(score.categories).map(([cat, value]) => (
-            <div key={cat} className="flex items-center gap-2 text-xs">
-              <span className="w-24 shrink-0 capitalize text-muted">{cat}</span>
-              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-line">
-                <span className="block h-full rounded-full" style={{ width: `${value}%`, background: value >= 80 ? "var(--ok)" : value >= 60 ? "var(--warn)" : "var(--bad)" }} />
-              </span>
-              <span className="w-7 text-right font-mono tabular-nums">{value}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <p className="mt-3 text-xs leading-relaxed text-muted">
-        Heuristic, from {score.verified_findings} verified finding(s). {score.explanation.split(". ").slice(-1)[0]}
-      </p>
-    </section>
-  );
-}
-
-const FINDING_BADGE: Record<string, [string, string]> = {
-  verified: ["Verified", "bg-ok/15 text-ok"],
-  proposed: ["Checking…", "bg-accent/15 text-accent"],
-  rejected: ["Rejected", "bg-bad/15 text-bad"],
-  dropped: ["Rejected", "bg-bad/15 text-bad"],
-};
-
-export function FindingCard({ f }: { f: Finding }) {
-  const [label, style] = FINDING_BADGE[f.status] ?? ["?", ""];
-  const verified = f.status === "verified";
-  return (
-    <article className={`rounded-xl border border-line bg-panel p-4 ${verified ? "" : "opacity-75"}`}>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className={`rounded-full px-2 py-0.5 font-medium ${style}`}>{label}</span>
-        <span className="rounded-full border border-line px-2 py-0.5 capitalize">{f.priority} priority</span>
-        <span className="capitalize text-muted">{f.category}</span>
-        <span className="ml-auto font-mono text-muted">{f.id}</span>
-      </div>
-      <p className="mt-2 text-sm">
-        <span className="font-medium">{verified ? "Verified fact: " : "Claimed: "}</span>
-        {f.observation}
-      </p>
-      <p className="mt-1 text-sm text-muted">
-        <span className="font-medium text-foreground/80">AI interpretation{f.confidence ? ` (support: ${f.confidence.interpretation})` : ""}: </span>
-        {f.inference}
-      </p>
-      {verified && <p className="mt-1 text-sm"><span className="font-medium">Suggested change: </span>{f.proposed_change}</p>}
-      {f.reasons.length > 0 && <p className="mt-2 text-xs text-bad">Why it was rejected: {f.reasons[0]}</p>}
-      {f.checks.length > 0 && (
-        <details className="mt-2 text-xs text-muted">
-          <summary className="cursor-pointer">Evidence checks ({f.checks.length})</summary>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5">
-            {f.checks.map((c, i) => (
-              <li key={i}>{c}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </article>
-  );
-}
-
-export function Ideas({ ideas }: { ideas: Hypothesis[] }) {
-  return (
-    <ol className="space-y-2">
-      {ideas.map((h, i) => (
-        <li key={h.id} className="rounded-xl border border-line bg-panel p-3 text-sm">
-          <div className="flex items-center gap-2 text-xs text-muted">
-            <span className="font-mono">#{i + 1}</span>
-            <span>
-              Impact {h.ice.impact} · Confidence {h.ice.confidence} · Ease {h.ice.ease}
-            </span>
-            {h.status === "chosen" && <span className="ml-auto rounded-full bg-accent/15 px-2 py-0.5 text-accent">Built</span>}
-            {h.status === "dropped" && <span className="ml-auto text-bad">Dropped</span>}
-          </div>
-          <p className="mt-1">{h.statement}</p>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function Shot({ src, alt, caption }: { src: string; alt: string; caption: string }) {
+export function Shot({ src, alt, caption, tall }: { src: string; alt: string; caption?: string; tall?: boolean }) {
   return (
     <figure className="min-w-0">
       {/* eslint-disable-next-line @next/next/no-img-element -- screenshots come from the API, per analysis */}
-      <img src={src} alt={alt} loading="lazy" className="max-h-[420px] w-full rounded-lg border border-line bg-white object-cover object-top" />
-      <figcaption className="mt-1 text-xs text-muted">{caption}</figcaption>
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        className={`w-full rounded-lg border border-line bg-white object-cover object-top ${tall ? "max-h-[520px]" : "max-h-[360px]"}`}
+      />
+      {caption && <figcaption className="mt-1.5 truncate text-xs text-muted">{caption}</figcaption>}
     </figure>
   );
 }
@@ -171,109 +32,418 @@ export function Screenshots({ analysis }: { analysis: Analysis }) {
   return (
     <div className="grid grid-cols-[3fr_1fr] gap-3">
       {analysis.screenshots.map((s) => (
-        <Shot key={s.viewport} src={screenshotUrl(analysis.id, s.viewport)} alt={`${s.viewport} screenshot of the page`} caption={`${s.viewport}, ${s.width}px wide`} />
+        <Shot
+          key={s.viewport}
+          src={screenshotUrl(analysis.id, s.viewport)}
+          alt={`${s.viewport} screenshot of the page`}
+          caption={`${s.viewport === "desktop" ? "Desktop" : "Mobile"}, ${s.width}px wide`}
+          tall
+        />
       ))}
     </div>
   );
 }
 
-export function VariantPreview({ id, variants }: { id: string; variants: Variant[] }) {
-  const passed = [...variants].reverse().find((v) => v.status === "passed");
-  const shown = passed ?? variants[variants.length - 1];
-  const failed = variants.filter((v) => v.status === "failed");
-  if (!shown) return null;
-  const has = (n: string) => shown.screenshots.includes(n);
+/** Original and changed page in one frame: drag the handle to compare. */
+export function CompareSlider({ before, after, label }: { before: string; after: string; label: string }) {
+  const [pos, setPos] = useState(50);
   return (
-    <section className="rounded-2xl border border-line bg-panel p-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-semibold">Variant preview</h2>
-        <span className={`rounded-full px-2 py-0.5 text-xs ${shown.status === "passed" ? "bg-ok/15 text-ok" : "bg-accent/15 text-accent"}`}>
-          {shown.status === "passed" ? "Passed QA on desktop and mobile" : shown.status === "failed" ? "Rejected by QA" : "Checking…"}
-        </span>
-        <span className="text-xs text-muted">for {shown.finding_ids.join(", ")} · revision {shown.revision}</span>
-      </div>
-      <p className="mt-2 text-base font-medium">{shown.summary || shown.changes[0]}</p>
-      <details className="mt-2 text-sm text-muted">
-        <summary className="cursor-pointer">Exact changes ({shown.changes.length}) and the Builder&apos;s reasoning</summary>
-        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-foreground">
-          {shown.changes.map((c, i) => (
-            <li key={i}>{c}</li>
-          ))}
-        </ul>
-        {shown.rationale && <p className="mt-2">{shown.rationale}</p>}
-      </details>
-      {(has("desktop_before") || has("mobile_before")) && (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {has("desktop_before") && <Shot src={variantShotUrl(id, shown.id, "desktop_before")} alt="Desktop, original" caption="Desktop, original" />}
-          {has("desktop_after") && <Shot src={variantShotUrl(id, shown.id, "desktop_after")} alt="Desktop, with the change" caption="Desktop, with the change" />}
-          {has("mobile_before") && <Shot src={variantShotUrl(id, shown.id, "mobile_before")} alt="Mobile, original" caption="Mobile, original" />}
-          {has("mobile_after") && <Shot src={variantShotUrl(id, shown.id, "mobile_after")} alt="Mobile, with the change" caption="Mobile, with the change" />}
+    <figure className="min-w-0">
+      <div className="relative overflow-hidden rounded-lg border border-line bg-white">
+        {/* eslint-disable-next-line @next/next/no-img-element -- API screenshots */}
+        <img src={after} alt={`${label}, with the change`} className="block max-h-[520px] w-full object-cover object-top" />
+        <div className="absolute inset-0 overflow-hidden" style={{ clipPath: `inset(0 ${100 - pos}% 0 0)` }}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- API screenshots */}
+          <img src={before} alt={`${label}, original`} className="block max-h-[520px] w-full object-cover object-top" />
         </div>
-      )}
-      {failed.length > 0 && (
-        <details className="mt-3 text-xs text-muted">
-          <summary className="cursor-pointer">Earlier attempts QA Guard sent back ({failed.length})</summary>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5">
-            {failed.flatMap((v) => v.qa_reasons.map((r, i) => <li key={`${v.id}-${i}`}>Revision {v.revision}: {r}</li>))}
-          </ul>
-        </details>
-      )}
-      <p className="mt-3 text-xs text-muted">This is a preview only. Nothing changes on the live site until its owner installs OpenFrame and approves a test.</p>
-    </section>
+        <div className="pointer-events-none absolute inset-y-0 w-0.5 bg-accent shadow-[0_0_0_1px_rgba(0,0,0,0.25)]" style={{ left: `${pos}%` }}>
+          <span className="absolute top-1/2 left-1/2 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent text-[10px] font-bold text-white shadow-lg">
+            ⇆
+          </span>
+        </div>
+        <span className="absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">Original</span>
+        <span className="absolute right-2 top-2 rounded bg-accent/90 px-1.5 py-0.5 text-[11px] text-white">With the change</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={pos}
+          onChange={(e) => setPos(Number(e.target.value))}
+          aria-label={`Compare the original and the changed page, ${label}`}
+          className="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
+        />
+      </div>
+      <figcaption className="mt-1.5 text-xs text-muted">{label}: drag to compare</figcaption>
+    </figure>
   );
 }
 
-const OUTCOME: Record<Visitor["outcome"], [string, string]> = {
-  succeeded: ["Got there", "bg-ok/15 text-ok"],
-  gave_up: ["Gave up", "bg-bad/15 text-bad"],
-  step_limit: ["Ran out of steps", "bg-bad/15 text-bad"],
-  blocked: ["Couldn't continue", "bg-muted/15 text-muted"],
+// ---- page health ----------------------------------------------------------------------------------
+
+const healthColor = (v: number) => (v >= 80 ? "var(--ok)" : v >= 60 ? "var(--warn)" : "var(--bad)");
+
+export function ScoreCard({ score, previous }: { score: Score; previous?: Analysis["previous_score"] }) {
+  const shown = useCountUp(score.overall);
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  const delta = previous ? score.overall - previous.overall : 0;
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold">Page health</h2>
+        {previous && (
+          <Pill tone={delta > 0 ? "ok" : delta < 0 ? "bad" : "neutral"}>
+            {previous.overall} → {score.overall} ({delta > 0 ? "+" : ""}
+            {delta})
+          </Pill>
+        )}
+      </div>
+      {previous && (
+        <p className="mt-1 text-xs text-muted">
+          Compared with the analysis of {new Date(previous.created_at).toLocaleString()}
+          {previous.change_applied ? ", before its change was applied" : ""}.
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-6">
+        <svg width="128" height="128" viewBox="0 0 120 120" role="img" aria-label={`Page health ${score.overall} out of 100`}>
+          <circle cx="60" cy="60" r={r} fill="none" stroke="var(--line)" strokeWidth="10" />
+          <circle
+            cx="60"
+            cy="60"
+            r={r}
+            fill="none"
+            stroke={healthColor(score.overall)}
+            strokeWidth="10"
+            strokeLinecap="round"
+            strokeDasharray={`${(shown / 100) * circ} ${circ}`}
+            transform="rotate(-90 60 60)"
+          />
+          <text x="60" y="64" textAnchor="middle" fontSize="30" fontWeight="650" fill="var(--foreground)">
+            {shown}
+          </text>
+          <text x="60" y="82" textAnchor="middle" fontSize="10" fill="var(--muted)">
+            of 100
+          </text>
+        </svg>
+        <div className="min-w-[200px] flex-1 space-y-2">
+          {Object.entries(score.categories).map(([cat, value], i) => (
+            <div key={cat} className="flex items-center gap-2 text-xs">
+              <span className="w-24 shrink-0 capitalize text-muted">{cat}</span>
+              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-panel-2">
+                <span
+                  className="block h-full rounded-full"
+                  style={{
+                    width: `${value}%`,
+                    background: healthColor(value),
+                    transition: `width 800ms cubic-bezier(0.2,0.7,0.2,1) ${i * 60}ms`,
+                  }}
+                />
+              </span>
+              <span className="w-7 text-right font-mono tabular-nums">{value}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-muted">
+        A heuristic from {score.verified_findings} verified finding(s), not a conversion rate.
+      </p>
+    </Card>
+  );
+}
+
+// ---- findings and ideas ---------------------------------------------------------------------------
+
+const FINDING_BADGE: Record<string, [string, Tone]> = {
+  verified: ["Verified", "ok"],
+  proposed: ["Checking…", "accent"],
+  rejected: ["Rejected", "bad"],
+  dropped: ["Rejected", "bad"],
+};
+const PRIORITY_DOT: Record<string, string> = { high: "bg-bad", medium: "bg-warn", low: "bg-muted" };
+
+export function FindingCard({ f, index = 0 }: { f: Finding; index?: number }) {
+  const [label, tone] = FINDING_BADGE[f.status] ?? ["?", "neutral"];
+  const verified = f.status === "verified";
+  return (
+    <article
+      className={`of-fade-up rounded-xl border bg-panel p-4 transition hover:border-accent/40 ${verified ? "border-line" : "border-line/60 opacity-80"}`}
+      style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Pill tone={tone}>{label}</Pill>
+        <span className="inline-flex items-center gap-1.5 capitalize text-muted">
+          <span className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[f.priority] ?? "bg-muted"}`} aria-hidden />
+          {f.priority} priority
+        </span>
+        <span className="capitalize text-muted">· {f.category}</span>
+        <span className="ml-auto font-mono text-muted">{f.id}</span>
+      </div>
+      <p className="mt-2.5 text-sm font-medium leading-snug">{f.observation}</p>
+      <p className="mt-1.5 text-sm text-muted">
+        <span className="text-foreground/80">Why it matters{f.confidence ? ` (${f.confidence.interpretation} support)` : ""}: </span>
+        {f.inference}
+      </p>
+      {verified && (
+        <p className="mt-2 rounded-lg bg-panel-2 px-3 py-2 text-sm">
+          <span className="text-accent">Suggested change: </span>
+          {f.proposed_change}
+        </p>
+      )}
+      {f.reasons.length > 0 && <p className="mt-2 text-xs text-bad">Rejected: {f.reasons[0]}</p>}
+      {f.checks.length > 0 && (
+        <details className="group mt-2 text-xs text-muted">
+          <summary className="flex cursor-pointer list-none items-center gap-1 hover:text-foreground">
+            <ChevronIcon className="transition group-open:rotate-90" width={12} height={12} />
+            <ShieldIcon width={12} height={12} />
+            Evidence checks ({f.checks.length})
+          </summary>
+          <ul className="mt-1.5 space-y-1 pl-5">
+            {f.checks.map((c, i) => (
+              <li key={i} className={f.status === "verified" ? "text-ok/90" : ""}>
+                {c}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </article>
+  );
+}
+
+function IceBar({ label, value }: { label: string; value: number }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="w-16 text-muted">{label}</span>
+      <span className="h-1 w-14 overflow-hidden rounded-full bg-panel-2">
+        <span className="block h-full rounded-full bg-accent" style={{ width: `${value * 10}%`, transition: "width 600ms ease" }} />
+      </span>
+      <span className="font-mono tabular-nums">{value}</span>
+    </span>
+  );
+}
+
+export function Ideas({ ideas }: { ideas: Hypothesis[] }) {
+  return (
+    <ol className="space-y-2">
+      {ideas.map((h, i) => (
+        <li
+          key={h.id}
+          className={`of-fade-up rounded-xl border p-3 text-sm ${h.status === "chosen" ? "border-accent/50 bg-accent/5" : "border-line bg-panel"}`}
+          style={{ animationDelay: `${i * 70}ms` }}
+        >
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-mono text-muted">#{i + 1}</span>
+            <span className="font-mono text-muted">score {h.score}</span>
+            {h.status === "chosen" && <Pill tone="accent">Chosen to build</Pill>}
+            {h.status === "dropped" && <Pill tone="bad">Dropped</Pill>}
+          </div>
+          <p className="mt-1.5">{h.statement}</p>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+            <IceBar label="Impact" value={h.ice.impact} />
+            <IceBar label="Confidence" value={h.ice.confidence} />
+            <IceBar label="Ease" value={h.ice.ease} />
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// ---- the variant and QA ---------------------------------------------------------------------------
+
+export function VariantPreview({ id, variants }: { id: string; variants: Variant[] }) {
+  const passed = [...variants].reverse().find((v) => v.status === "passed");
+  const shown = passed ?? variants[variants.length - 1];
+  const [view, setView] = useState<"desktop" | "mobile">("desktop");
+  if (!shown) return null;
+  const has = (n: string) => shown.screenshots.includes(n);
+  const canCompare = has(`${view}_before`) && has(`${view}_after`);
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold">Original vs. variant</h2>
+        <Pill tone={shown.status === "passed" ? "ok" : shown.status === "failed" ? "bad" : "accent"} live={shown.status === "built"}>
+          {shown.status === "passed" ? "Passed QA on desktop and mobile" : shown.status === "failed" ? "Rejected by QA" : "QA checking…"}
+        </Pill>
+        <span className="text-xs text-muted">
+          revision {shown.revision} · for {shown.finding_ids.join(", ")}
+        </span>
+      </div>
+      <p className="mt-3 text-base font-medium">{shown.summary || shown.changes[0]}</p>
+
+      {(has("desktop_before") || has("mobile_before")) && (
+        <div className="mt-4">
+          <div className="mb-2 inline-flex rounded-lg bg-panel-2 p-1 text-xs">
+            {(["desktop", "mobile"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setView(v)}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${view === v ? "bg-panel text-foreground shadow" : "text-muted"}`}
+              >
+                {v === "desktop" ? <MonitorIcon width={13} height={13} /> : <PhoneIcon width={13} height={13} />}
+                {v === "desktop" ? "Desktop" : "Mobile"}
+              </button>
+            ))}
+          </div>
+          <div key={view} className={`of-fade-up ${view === "mobile" ? "mx-auto max-w-[300px]" : ""}`}>
+            {canCompare ? (
+              <CompareSlider
+                before={variantShotUrl(id, shown.id, `${view}_before`)}
+                after={variantShotUrl(id, shown.id, `${view}_after`)}
+                label={view === "desktop" ? "Desktop" : "Mobile"}
+              />
+            ) : (
+              <p className="text-xs text-muted">No {view} preview yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      <details className="group mt-4 text-sm">
+        <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted hover:text-foreground">
+          <ChevronIcon className="transition group-open:rotate-90" width={12} height={12} />
+          Exact changes ({shown.changes.length}) and the Builder&apos;s reasoning
+        </summary>
+        <ul className="mt-2 space-y-1 pl-5 text-xs">
+          {shown.changes.map((c, i) => (
+            <li key={i} className="list-disc">
+              {c}
+            </li>
+          ))}
+        </ul>
+        {shown.rationale && <p className="mt-2 pl-5 text-xs text-muted">{shown.rationale}</p>}
+      </details>
+      <p className="mt-3 text-xs text-muted">A preview only: nothing changes on the live site unless it is approved.</p>
+    </Card>
+  );
+}
+
+/** QA Guard's verdicts in order: rejections with their reasons, then the pass. */
+export function QaHistory({ variants }: { variants: Variant[] }) {
+  if (!variants.length) return null;
+  return (
+    <Card>
+      <SectionTitle hint="Every revision and why QA Guard sent it back">QA challenges and validates</SectionTitle>
+      <ol className="relative space-y-3 border-l border-line pl-5">
+        {variants.map((v, i) => {
+          const tone = v.status === "passed" ? "bg-ok" : v.status === "failed" ? "bg-bad" : "bg-accent";
+          return (
+            <li key={v.id} className="of-fade-up relative" style={{ animationDelay: `${i * 80}ms` }}>
+              <span className={`absolute -left-[26px] top-1 h-3 w-3 rounded-full border-2 border-panel ${tone}`} aria-hidden />
+              <p className="text-sm font-medium">
+                Revision {v.revision}:{" "}
+                {v.status === "passed" ? (
+                  <span className="text-ok">passed on desktop and mobile</span>
+                ) : v.status === "failed" ? (
+                  <span className="text-bad">sent back</span>
+                ) : (
+                  <span className="text-accent">being checked</span>
+                )}
+              </p>
+              {v.qa_reasons.map((r, j) => (
+                <p key={j} className="mt-0.5 flex gap-1.5 text-xs text-muted">
+                  <AlertIcon width={12} height={12} className="mt-0.5 shrink-0 text-warn" />
+                  {r}
+                </p>
+              ))}
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
+  );
+}
+
+// ---- simulated visitors ---------------------------------------------------------------------------
+
+const OUTCOME: Record<Visitor["outcome"], [string, Tone]> = {
+  succeeded: ["Reached the goal", "ok"],
+  gave_up: ["Gave up", "bad"],
+  step_limit: ["Ran out of steps", "bad"],
+  blocked: ["Could not continue", "neutral"],
 };
 
-export function Journey({ id, v }: { id: string; v: Visitor }) {
+export function Journey({ id, v, index = 0 }: { id: string; v: Visitor; index?: number }) {
   const [open, setOpen] = useState<number | null>(null);
-  const [label, style] = OUTCOME[v.outcome] ?? [v.outcome, ""];
+  const [label, tone] = OUTCOME[v.outcome] ?? [v.outcome, "neutral"];
   const shown = v.steps.find((s) => s.n === open);
   return (
-    <article className="rounded-2xl border border-line bg-panel p-4">
-      <header className="flex flex-wrap items-center gap-2">
-        <h3 className="font-medium">{v.persona}</h3>
-        <span className="text-xs text-muted">{v.device}</span>
-        <span className={`ml-auto rounded-full px-2 py-0.5 text-xs font-medium ${style}`}>{label}</span>
+    <article className="of-fade-up rounded-xl border border-line bg-panel p-4" style={{ animationDelay: `${index * 90}ms` }}>
+      <header className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-panel-2 text-muted">
+          {v.device === "mobile" ? <PhoneIcon /> : <MonitorIcon />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold leading-snug">{v.persona}</h3>
+          <p className="mt-0.5 text-xs text-muted">Task: {v.task}</p>
+          <div className="mt-2">
+            <Pill tone={tone}>{label}</Pill>
+          </div>
+        </div>
       </header>
-      <p className="mt-1 text-sm text-muted">Task: {v.task}</p>
+
+      {/* The path at a glance: one dot per step, red where the visitor struggled. */}
+      <ol className="mt-3 flex flex-wrap items-center gap-1" aria-label="Steps">
+        {v.steps.map((s) => (
+          <li key={s.n}>
+            <button
+              type="button"
+              disabled={!s.screenshot}
+              onClick={() => setOpen(open === s.n ? null : s.n)}
+              title={`${s.n}. ${s.thought || s.action}${s.struggle ? ` (struggle: ${s.struggle})` : ""}`}
+              className={`h-2.5 rounded-full transition-all ${open === s.n ? "w-6" : "w-2.5"} ${
+                s.struggle ? "bg-bad" : s.action === "done" ? "bg-ok" : "bg-accent/60"
+              } enabled:hover:scale-125`}
+              aria-label={`Step ${s.n}`}
+            />
+          </li>
+        ))}
+        <li className="ml-1 text-[11px] text-muted">{v.steps.length} steps</li>
+      </ol>
+
       {v.struggles.length > 0 && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm">
+        <ul className="mt-3 space-y-1">
           {v.struggles.map((s, i) => (
-            <li key={i}>{s}</li>
+            <li key={i} className="flex gap-1.5 text-xs">
+              <AlertIcon width={12} height={12} className="mt-0.5 shrink-0 text-bad" />
+              <span>{s}</span>
+            </li>
           ))}
         </ul>
       )}
-      <details className="mt-3 text-sm">
-        <summary className="cursor-pointer text-muted">Step by step ({v.steps.length})</summary>
+
+      {shown && (
+        <div className="of-fade-up mt-3">
+          <p className="mb-1.5 text-xs">
+            <span className="font-mono text-muted">{shown.n}.</span> {shown.thought || shown.action}
+          </p>
+          <Shot src={visitStepUrl(id, v.id, shown.n)} alt={`What ${v.persona} saw at step ${shown.n}`} caption={shown.url} />
+        </div>
+      )}
+
+      <details className="group mt-3 text-sm">
+        <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted hover:text-foreground">
+          <ChevronIcon className="transition group-open:rotate-90" width={12} height={12} />
+          Step by step
+        </summary>
         <ol className="mt-2 space-y-2">
           {v.steps.map((s) => (
-            <li key={s.n} className={`border-l-2 pl-2 ${s.struggle ? "border-bad" : "border-line"}`}>
-              <p>
-                <span className="font-mono text-xs text-muted">{s.n}.</span> {s.thought || s.action}
+            <li key={s.n} className={`border-l-2 pl-2.5 ${s.struggle ? "border-bad" : "border-line"}`}>
+              <p className="text-xs">
+                <span className="font-mono text-muted">{s.n}.</span> {s.thought || s.action}
               </p>
-              <p className="text-xs text-muted">
+              <p className="text-[11px] text-muted">
                 {s.action}
                 {s.target ? ` "${s.target}"` : ""}
                 {s.text ? ` → "${s.text}"` : ""}
                 {s.result ? ` · ${s.result}` : ""}
               </p>
-              {s.struggle && <p className="text-xs text-bad">Struggle: {s.struggle}</p>}
-              {s.blocked.length > 0 && <p className="text-xs text-muted">Blocked for safety: {s.blocked.join("; ")}</p>}
+              {s.blocked.length > 0 && <p className="text-[11px] text-muted">Blocked for safety: {s.blocked.join("; ")}</p>}
               {s.screenshot && (
-                <button type="button" onClick={() => setOpen(open === s.n ? null : s.n)} className="text-xs text-accent underline-offset-2 hover:underline">
+                <button type="button" onClick={() => setOpen(open === s.n ? null : s.n)} className="text-[11px] text-accent hover:underline">
                   {open === s.n ? "Hide screen" : "Show screen"}
                 </button>
-              )}
-              {shown && shown.n === s.n && (
-                <div className="mt-2">
-                  <Shot src={visitStepUrl(id, v.id, s.n)} alt={`What ${v.persona} saw at step ${s.n}`} caption={s.url} />
-                </div>
               )}
             </li>
           ))}
@@ -283,54 +453,12 @@ export function Journey({ id, v }: { id: string; v: Visitor }) {
   );
 }
 
-export function VisitorJourneys({ id, visitors }: { id: string; visitors: Visitor[] }) {
+export function JourneyGrid({ id, visitors }: { id: string; visitors: Visitor[] }) {
   return (
-    <section>
-      <h2 className="mb-1 text-sm font-semibold">Simulated visitors</h2>
-      <p className="mb-2 text-xs text-muted">
-        AI visitors tried to use the site, read-only: they can browse and type, but forms are never submitted. Their
-        struggles become evidence the Auditor can cite. They are a simulation, not real user data.
-      </p>
-      <div className="grid gap-3 md:grid-cols-3">
-        {visitors.map((v) => (
-          <Journey key={v.id} id={id} v={v} />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-const AGENT_NAME: Record<string, string> = {
-  api: "You",
-  orchestrator: "Orchestrator",
-  scout: "Scout",
-  visitor: "Visitors",
-  launcher: "Launcher",
-  analyst: "Analyst",
-  librarian: "Librarian",
-  auditor: "Auditor",
-  validator: "Validator",
-  strategist: "Strategist",
-  builder: "Builder",
-  qa_guard: "QA Guard",
-};
-
-export function Feed({ lines }: { lines: FeedLine[] }) {
-  const end = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [lines.length]);
-  return (
-    <ol className="max-h-[70vh] space-y-2 overflow-y-auto pr-1 text-sm" aria-live="polite">
-      {lines.map((l, i) => (
-        <li key={i} className={`border-l-2 pl-2 ${l.type.endsWith("rejected") || l.type === "qa.failed" || l.type === "task.failed" ? "border-bad" : l.type.endsWith("verified") || l.type === "qa.passed" ? "border-ok" : "border-line"}`}>
-          <p className="text-xs text-muted">
-            <span className="font-medium text-foreground">{AGENT_NAME[l.agent] ?? l.agent}</span> · {new Date(l.time).toLocaleTimeString()}
-          </p>
-          <p>{l.text}</p>
-        </li>
+    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {visitors.map((v, i) => (
+        <Journey key={v.id} id={id} v={v} index={i} />
       ))}
-      <li ref={end} />
-    </ol>
+    </div>
   );
 }

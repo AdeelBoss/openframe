@@ -21,11 +21,13 @@ The view shows what the page needs and nothing internal: no raw payloads, no adm
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import time
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -82,6 +84,19 @@ class AnalyzeIn(BaseModel):
     goal: Annotated[str, Field(max_length=300)] = ""
     #: Run again instead of returning a recent analysis of the same page. Limits and budget still apply.
     fresh: bool = False
+
+
+class TextEditIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: Annotated[int, Field(ge=0, le=29)]
+    text: Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class FixIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    hypothesis_id: Annotated[str, Field(min_length=1, max_length=128)]
+    instructions: Annotated[str, Field(max_length=1000)] = ""
+    edits: Annotated[list[TextEditIn], Field(max_length=30)] = []
 
 
 def access_codes() -> set[str]:
@@ -155,6 +170,10 @@ def _feed_text(m: MessageRow) -> str | None:
             return f"Problem ({p['error_kind']}): {p['detail']}" + (" Retrying." if p["retryable"] else "")
         case "decision.recorded":
             return f"{p['decision']}: {p['reason']}"
+        case "fix.requested":
+            return f"Fix requested for {p['hypothesis_id']}" + (
+                f": {p['instructions']}" if p.get("instructions") else ""
+            )
         case "experiment.published":
             return (
                 f"Started the {p['mode']} test {p['experiment_id']}: visitors split between the original and the change"
@@ -171,6 +190,95 @@ def _feed_text(m: MessageRow) -> str | None:
         case "learning.saved":
             return f"Saved the lesson: {p['effect']}"
     return None
+
+
+#: Live-activity filters in the web app: what the browser did, what QA checked, and what agents decided.
+BROWSER_EVENTS = {"site.crawled", "session.recorded"}
+QA_EVENTS = {"qa.passed", "qa.failed", "comparison.recorded"}
+GOOD_EVENTS = {"finding.verified", "qa.passed", "change.shipped", "learning.saved"}
+BAD_EVENTS = {"finding.rejected", "qa.failed", "task.failed", "guardrail.tripped"}
+SESSION_TITLE = {
+    "succeeded": "Visitor reached the goal",
+    "gave_up": "Visitor gave up",
+    "step_limit": "Visitor ran out of steps",
+    "blocked": "Visitor could not open the page",
+}
+
+
+def _feed_meta(m: MessageRow) -> dict:
+    """A short title, a one-line detail, a filter category and a tone for one live-activity line."""
+    p = m.payload
+    title, detail = m.type, ""
+    match m.type:
+        case "project.created":
+            title, detail = "Investigation started", p["start_url"]
+        case "session.recorded":
+            where = {"control": " (original page)", "variant": " (with the change)"}.get(p.get("arm") or "", "")
+            title = SESSION_TITLE[p["outcome"]] + where
+            detail = f"{p['persona']}, {p['device']}: " + (
+                p["struggles"][0] if p["struggles"] else f"{p['steps']} step(s), no struggle noted"
+            )
+        case "site.crawled":
+            title, detail = (
+                "Scout captured the page",
+                f"Desktop and mobile; {p['blocked_requests']} unsafe request(s) blocked",
+            )
+        case "finding.proposed":
+            title, detail = "Auditor proposed a finding", p["finding"]["observation"]
+        case "finding.verified":
+            title, detail = (
+                "Validator verified a finding",
+                f"{p['finding_id']}: every piece of evidence matches the page",
+            )
+        case "finding.rejected":
+            title, detail = "Validator rejected a finding", f"{p['finding_id']}: {p['reasons'][0]}"
+        case "hypothesis.proposed":
+            title, detail = "Strategist proposed a test idea", p["statement"]
+        case "question.asked":
+            title, detail = f"Question for the {p['ask']}", p["question"]
+        case "question.answered":
+            title, detail = "Question answered", p["answer"]
+        case "variant.built":
+            title, detail = "Builder created a variant", f"{p['variant_id']}: {len(p['ops'])} change(s)"
+        case "qa.passed":
+            title, detail = "QA Guard passed the variant", f"{p['variant_id']} works on desktop and mobile"
+        case "qa.failed":
+            title, detail = "QA Guard rejected the variant", p["reasons"][0]
+        case "task.failed":
+            title = "A step hit a problem" + (", retrying" if p["retryable"] else "")
+            detail = f"{p['error_kind']}: {p['detail']}"
+        case "decision.recorded":
+            title, detail = p["decision"], p["reason"]
+        case "fix.requested":
+            title = (
+                "You asked for a change to the fix"
+                if p.get("instructions") or p.get("edits")
+                else "You asked to build another fix"
+            )
+            detail = p.get("instructions") or p["hypothesis_id"]
+        case "comparison.recorded":
+            title = "The change helped" if p["outcome"] == "better" else "The change did not help"
+            detail = p["reason"]
+        case "change.shipped":
+            title, detail = "Change applied to the demo store", f"Page {p['path']}, through its snippet"
+        case "learning.saved":
+            title, detail = "Lesson saved", p["effect"]
+        case "experiment.published" | "guardrail.tripped" | "experiment.concluded":
+            title = {
+                "experiment.published": "Test started",
+                "guardrail.tripped": "Test paused",
+                "experiment.concluded": "Test finished",
+            }[m.type]
+            detail = _feed_text(m) or ""
+    category = "browser" if m.type in BROWSER_EVENTS else "qa" if m.type in QA_EVENTS else "agents"
+    tone = "ok" if m.type in GOOD_EVENTS else "bad" if m.type in BAD_EVENTS else "neutral"
+    if m.type == "session.recorded":
+        tone = "ok" if p["outcome"] == "succeeded" else "bad"
+    elif m.type == "comparison.recorded":
+        tone = "ok" if p["outcome"] == "better" else "neutral"
+    elif m.type == "decision.recorded" and p["decision"].startswith(("Retry", "Approval refused", "Failed")):
+        tone = "warn"
+    return {"title": title[:160], "detail": detail[:400], "category": category, "tone": tone}
 
 
 def _health(s: Any, snapshot_id: str | None) -> dict | None:
@@ -213,8 +321,10 @@ def _agent_status(agent: str, tasks: list[Task], findings: dict[str, dict], proj
     terminal = project.state in ("REPORT_READY", "NOTHING_TO_TEST", "FAILED", "CANCELLED", "LEARNING_SAVED")
     if agent == "validator":
         if not findings:
+            if not terminal:
+                return "waiting", ""
             return (
-                ("skipped", "No findings to check") if terminal and project.data.get("snapshot_id") else ("waiting", "")
+                ("skipped", "No findings to check") if project.data.get("snapshot_id") else ("skipped", "Not reached")
             )
         pending = sum(f["status"] == "proposed" for f in findings.values())
         verified = sum(f["status"] == "verified" for f in findings.values())
@@ -236,7 +346,57 @@ def _agent_status(agent: str, tasks: list[Task], findings: dict[str, dict], proj
     return "done", f"{len(mine)} run(s)" if len(mine) > 1 else ""
 
 
-def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
+def live_visits(data_dir: Path | None, project_id: str) -> list[dict]:
+    """What each simulated visitor of this project is doing right now (written by the Visitor agent)."""
+    if data_dir is None or not project_id.replace("_", "").isalnum():
+        return []
+    folder = data_dir / "live" / project_id
+    if not folder.is_dir():
+        return []
+    out = []
+    for f in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        out.append(
+            {
+                k: r.get(k)
+                for k in (
+                    "session_id",
+                    "persona",
+                    "device",
+                    "task",
+                    "arm",
+                    "step",
+                    "status",
+                    "action",
+                    "target",
+                    "thought",
+                    "struggle",
+                    "struggles",
+                    "outcome",
+                    "done",
+                )
+            }
+        )
+    return out
+
+
+def _editable(ops: list[dict]) -> list[dict]:
+    """The parts of a fix a person can rewrite: the text it puts on the page."""
+    return [
+        {
+            "index": i,
+            "label": "New text" if op["op"] == "createElement" else f"Text of {op['selector']}",
+            "text": op["text"],
+        }
+        for i, op in enumerate(ops)
+        if op.get("op") in ("setText", "createElement") and op.get("text")
+    ]
+
+
+def analysis_view(store: Store, project_id: str, data_dir: Path | None = None) -> dict[str, Any]:
     with store.sessions() as s:
         project = s.get(Project, project_id)
         if project is None or project.data.get("purpose") != "analysis":
@@ -344,7 +504,15 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
     for m in messages:
         text = _feed_text(m)
         if text:
-            feed.append({"time": m.created_at.isoformat(), "agent": m.producer, "type": m.type, "text": text[:400]})
+            feed.append(
+                {
+                    "time": m.created_at.isoformat(),
+                    "agent": m.producer,
+                    "type": m.type,
+                    "text": text[:400],
+                    **_feed_meta(m),
+                }
+            )
 
     return {
         "id": project.id,
@@ -367,13 +535,16 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
         "previous_score": previous_score,
         "approval": approval_status(project, variants, store.site(demo_site_id()) is not None),
         "test": test,
+        "live": live_visits(data_dir, project.id),
         "hypotheses": hypotheses,
         "variants": [
             {
                 "id": v.id,
+                "hypothesis_id": v.hypothesis_id,
                 "status": v.status,
                 "revision": v.revision,
                 "finding_ids": v.finding_ids,
+                "editable": _editable(v.ops),
                 "summary": v.summary,
                 "rationale": v.rationale,
                 "changes": [_describe_op(op) for op in v.ops],
@@ -485,7 +656,7 @@ def _describe_op(op: dict) -> str:
     return str(op)
 
 
-def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
+def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path | None = None) -> APIRouter:
     router = APIRouter()
     limiter = _Limiter()
     policy = policy or UrlPolicy()
@@ -566,6 +737,40 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
             publish(s, env)
         return {"id": project_id, "reused": False}
 
+    @router.post("/v1/analyses/{project_id}/fixes", status_code=202)
+    def request_fix(project_id: str, body: FixIn, request: Request) -> dict:
+        """Build another suggested fix, or adjust one, after the report. Previews only: nothing goes live."""
+        require_code(request)
+        with store.sessions() as s:
+            project = s.get(Project, project_id)
+            if project is None or project.data.get("purpose") != "analysis":
+                raise HTTPException(404, "unknown analysis")
+            if project.state != "REPORT_READY" or project.data.get("comparison"):
+                raise HTTPException(
+                    409, "Fixes can be built or adjusted once the analysis is finished, before approval."
+                )
+            if body.hypothesis_id not in project.data.get("hypotheses", {}):
+                raise HTTPException(404, "unknown fix")
+            today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            spent = float(
+                s.scalar(select(func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(LlmCall.created_at >= today)) or 0
+            )
+        if spent >= float(os.environ.get("OPENFRAME_DAILY_BUDGET_USD") or 1.0):
+            raise HTTPException(429, "Today's budget is used up. Please try again tomorrow.")
+        env = Envelope.model_validate(
+            {
+                "type": "fix.requested",
+                "producer": "api",
+                "to": "orchestrator",
+                "project_id": project_id,
+                "correlation_id": project_id,
+                "payload": body.model_dump(),
+            }
+        )
+        with store.sessions.begin() as s:
+            publish(s, env)
+        return {"id": project_id, "requested": True}
+
     @router.post("/v1/analyses/{project_id}/approve", status_code=202)
     def approve(project_id: str, request: Request) -> dict:
         """Demo store only: test the previewed change with simulated visitors; apply it if it wins."""
@@ -630,7 +835,7 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
                 "findings": [],
                 "screenshots": [],
             }
-        return analysis_view(store, project_id)
+        return analysis_view(store, project_id, data_dir)
 
     @router.get("/v1/analyses/{project_id}/screenshots/{viewport}")
     def screenshot(project_id: str, viewport: Literal["desktop", "mobile"], request: Request) -> FileResponse:
@@ -649,6 +854,12 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
         with store.sessions() as s:
             row = s.get(VisitSessionRow, session_id)
         shot = next((st.get("screenshot") for st in (row.steps if row else []) if st.get("n") == step), None)
+        if row is None and data_dir is not None and session_id.replace("_", "").isalnum():
+            # Still browsing: the live record says which project the visit belongs to.
+            live = data_dir / "live" / project_id / f"{session_id}.json"
+            path = data_dir / "visits" / session_id / f"{step}.png"
+            if live.is_file() and path.is_file():
+                return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
         if row is None or row.project_id != project_id or not shot:
             raise HTTPException(404, "no such step")
         return FileResponse(shot, media_type="image/png")

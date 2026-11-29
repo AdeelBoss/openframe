@@ -368,6 +368,7 @@ class VisitorAgent:
             for n in range(1, self.max_steps + 1):
                 shot = folder / f"{n}.png"
                 shot.write_bytes(state.screenshot)
+                self._live(ctx, session_id, persona, arm, step=n, url=state.url, status="thinking")
                 decision = await self.model.decide(persona, state, [_brief(s) for s in steps], n)
                 el = next((e for e in state.elements if e["ref"] == decision.ref), None)
                 step = {
@@ -385,6 +386,20 @@ class VisitorAgent:
                     "screenshot": str(shot),
                 }
                 steps.append(step)
+                self._live(
+                    ctx,
+                    session_id,
+                    persona,
+                    arm,
+                    step=n,
+                    url=state.url,
+                    status="acting",
+                    action=decision.action,
+                    target=step["target"],
+                    thought=decision.thought,
+                    struggle=decision.struggle,
+                    struggles=sum(1 for s in steps if s.get("struggle")),
+                )
                 if decision.action == "done":
                     outcome = "succeeded" if decision.success else "gave_up"
                     break
@@ -404,6 +419,27 @@ class VisitorAgent:
             await visit.close()
         return self._save(ctx, session_id, persona, outcome, steps, arm)
 
+    def _live(self, ctx: TaskContext, session_id: str, persona: Persona, arm: str | None, **fields: Any) -> None:
+        """What this visitor is doing right now, for the live view (data_dir/live/<project>/<session>.json).
+        Best effort: a failed write never stops the visit."""
+        try:
+            folder = self.data_dir / "live" / ctx.project_id
+            folder.mkdir(parents=True, exist_ok=True)
+            record = {
+                "session_id": session_id,
+                "persona": persona.name,
+                "device": persona.device,
+                "task": persona.task,
+                "arm": arm,
+                "done": False,
+                **fields,
+            }
+            tmp = folder / f".{session_id}.tmp"
+            tmp.write_text(json.dumps(record), encoding="utf-8")
+            tmp.replace(folder / f"{session_id}.json")
+        except OSError as exc:
+            log.warning("live view not updated: %s", exc)
+
     def _save(
         self,
         ctx: TaskContext,
@@ -414,6 +450,22 @@ class VisitorAgent:
         arm: str | None = None,
     ) -> Envelope:
         struggles = [f"Step {s['n']}: {s['struggle']}" for s in steps if s.get("struggle")]
+        last = steps[-1] if steps else {}
+        self._live(
+            ctx,
+            session_id,
+            persona,
+            arm,
+            step=last.get("n", 0),
+            url=last.get("url", ""),
+            status="done",
+            action=last.get("action", ""),
+            thought=last.get("thought", ""),
+            struggle=last.get("struggle", ""),
+            struggles=len(struggles),
+            outcome=outcome,
+            done=True,
+        )
         with self.sessions.begin() as s:
             s.add(
                 VisitSessionRow(

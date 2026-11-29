@@ -513,7 +513,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     from openframe.api.public import build_router
 
-    app.include_router(build_router(store))
+    app.include_router(build_router(store, data_dir=settings.data_dir))
     app.mount("/room", StaticFiles(directory=PACKAGE_DIR / "static" / "room", html=True), name="room")
     app.mount("/demo", StaticFiles(directory=PACKAGE_DIR / "static" / "demo", html=True), name="demo")
     return app

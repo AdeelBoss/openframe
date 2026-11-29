@@ -128,7 +128,9 @@ class Orchestrator:
         if env.type in TASK_BOUND and env.task_id != project.current_task_id:
             self._count(project, "ignored_stale")
             return out
-        reopens = env.type == "project.resumed" or (env.type == "approval.granted" and project.state == "REPORT_READY")
+        reopens = env.type == "project.resumed" or (
+            env.type in ("approval.granted", "fix.requested") and project.state == "REPORT_READY"
+        )
         if project.state in TERMINAL and not reopens:
             self._count(project, "ignored_terminal")
             return out
@@ -616,7 +618,7 @@ class Orchestrator:
                         to=None,
                     )
                 )
-            elif d["revision"] < MAX_REVISIONS:
+            elif d["revision"] < d.get("revision_limit", MAX_REVISIONS):
                 d["revision"] += 1
                 self._state(project, "REVISION")
                 out.append(
@@ -931,6 +933,63 @@ class Orchestrator:
             )
         )
         self._dispatch(s, project, "COMPARING", "compare", [passed[0]], out)
+
+    def _on_fix_requested(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        """After the report: build another suggested fix, or adjust one. QA Guard checks the result as
+        always; the analysis then returns to REPORT_READY with that fix ready (or explains why not)."""
+        d, p = project.data, env.payload
+        hypothesis = d["hypotheses"].get(p["hypothesis_id"])
+        if (
+            project.state != "REPORT_READY"
+            or d.get("purpose") != "analysis"
+            or d.get("comparison")
+            or hypothesis is None
+        ):
+            out.append(
+                self._decision(
+                    project,
+                    project.id,
+                    "Fix request refused",
+                    "Only a finished analysis that has not been approved can build or adjust its fixes.",
+                    [env.id],
+                    False,
+                )
+            )
+            return
+        if (
+            d["chosen"]
+            and d["chosen"] != hypothesis["hypothesis_id"]
+            and d["hypotheses"][d["chosen"]]["status"] == "chosen"
+        ):
+            d["hypotheses"][d["chosen"]]["status"] = "proposed"
+        hypothesis["status"] = "chosen"
+        d["chosen"] = hypothesis["hypothesis_id"]
+        built = [v["revision"] for v in d["variants"].values() if v["hypothesis"] == d["chosen"]]
+        d["revision"] = max(built) + 1 if built else 0
+        d["revision_limit"] = d["revision"] + MAX_REVISIONS
+        adjusting = bool(p.get("instructions") or p.get("edits"))
+        d["fix_request"] = (
+            {
+                "hypothesis_id": d["chosen"],
+                "revision": d["revision"],
+                "instructions": p.get("instructions", ""),
+                "edits": p.get("edits", []),
+            }
+            if adjusting and built
+            else None
+        )
+        out.append(
+            self._decision(
+                project,
+                d["chosen"],
+                "Adjusting the fix" if d["fix_request"] else "Building another fix",
+                (p.get("instructions") or f"{len(p.get('edits', []))} text edit(s)")
+                if d["fix_request"]
+                else hypothesis["statement"],
+                [env.id],
+            )
+        )
+        self._dispatch(s, project, "BUILDING", "build", [d["chosen"]], out)
 
     def _on_comparison_recorded(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
         if project.state == "COMPARING":

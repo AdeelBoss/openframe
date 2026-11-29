@@ -172,3 +172,55 @@ def test_an_analysis_still_reports_when_no_preview_can_be_built(
     assert any(f["status"] == "verified" for f in view["findings"]) and view["hypotheses"]
     assert any("without a clean preview" in line["text"] for line in view["feed"])
     assert view["approval"]["allowed"] is False
+
+
+def test_after_the_report_another_fix_can_be_built_and_adjusted(
+    client: TestClient, harness_factory, store: Store, scans: ScanStore
+) -> None:
+    from openframe.db import VariantRow
+
+    pid = client.post("/v1/analyses", json={"url": "example.com/"}, headers=CODE).json()["id"]
+    builder = ScriptedBuilder()
+    team = analysis_team(scans)
+    team[3] = BuilderAgent(builder, scans.sessions)
+    h = harness_factory(team)
+    h.pump(h.state_is("REPORT_READY", "FAILED", "NOTHING_TO_TEST", project_id=pid))
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    first, second = view["hypotheses"][0]["id"], view["hypotheses"][1]["id"]
+    assert view["variants"][0]["hypothesis_id"] == first and view["variants"][0]["editable"][0]["index"] == 0
+
+    def variants() -> list[VariantRow]:
+        with store.sessions() as s:
+            return list(s.query(VariantRow).filter_by(project_id=pid).order_by(VariantRow.created_at))
+
+    # Build the second suggested fix.
+    assert client.post(f"/v1/analyses/{pid}/fixes", json={"hypothesis_id": second}, headers=CODE).status_code == 202
+    h.pump(lambda: len(variants()) >= 2 and h.state_is("REPORT_READY", project_id=pid)())
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    statuses = {x["id"]: x["status"] for x in view["hypotheses"]}
+    assert statuses[second] == "chosen" and statuses[first] == "proposed"
+    assert view["variants"][-1]["hypothesis_id"] == second and view["variants"][-1]["status"] == "passed"
+    assert view["approval"]["allowed"] is False  # not the demo store; the fix is still a preview
+
+    # Rewrite its text: no model call, a new revision, checked by QA again.
+    calls = len(builder.inputs)
+    body = {"hypothesis_id": second, "edits": [{"index": 0, "text": "Roasted this Monday"}]}
+    assert client.post(f"/v1/analyses/{pid}/fixes", json=body, headers=CODE).status_code == 202
+    h.pump(lambda: len(variants()) >= 3 and h.state_is("REPORT_READY", project_id=pid)())
+    latest = variants()[-1]
+    assert latest.hypothesis_id == second and latest.revision == 1 and latest.status == "passed"
+    assert latest.ops[0]["text"] == "Roasted this Monday" and len(builder.inputs) == calls
+
+    # Ask in words: the Builder gets the request and the current version.
+    body = {"hypothesis_id": second, "instructions": "Make the headline shorter"}
+    assert client.post(f"/v1/analyses/{pid}/fixes", json=body, headers=CODE).status_code == 202
+    h.pump(lambda: len(variants()) >= 4 and h.state_is("REPORT_READY", project_id=pid)())
+    adj = builder.inputs[-1].adjustment
+    assert adj and adj["instructions"] == "Make the headline shorter"
+    assert adj["current_ops"][0]["text"] == "Roasted this Monday"
+    assert variants()[-1].revision == 2
+    feed = [line["title"] for line in client.get(f"/v1/analyses/{pid}", headers=CODE).json()["feed"]]
+    assert "You asked for a change to the fix" in feed and "You asked to build another fix" in feed
+
+    # Unknown fixes and unfinished analyses are refused.
+    assert client.post(f"/v1/analyses/{pid}/fixes", json={"hypothesis_id": "h_nope"}, headers=CODE).status_code == 404

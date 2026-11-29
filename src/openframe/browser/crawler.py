@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import struct
 import time
 from collections.abc import Awaitable, Callable
@@ -43,6 +44,14 @@ VIEWPORTS: dict[Viewport, dict] = {
 
 
 MAX_REDIRECTS = 10
+
+
+# Playwright's request client (used for redirect checks and for every request the page makes) runs on
+# Node.js, which refuses responses whose headers exceed 16 KB by default. Big sites send more than that
+# (YouTube's cookies alone do), so the limit is raised for the Node process Playwright starts.
+_HEADER_LIMIT = "--max-http-header-size=262144"
+if _HEADER_LIMIT not in os.environ.get("NODE_OPTIONS", ""):
+    os.environ["NODE_OPTIONS"] = f"{os.environ.get('NODE_OPTIONS', '')} {_HEADER_LIMIT}".strip()
 
 
 @dataclass(frozen=True)
