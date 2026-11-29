@@ -19,7 +19,7 @@ from openframe.agents.runtime import AgentError, FailureKind, TaskContext
 from openframe.agents.strategist import Strategist, StrategyInput
 from openframe.browser.crawler import CrawlError
 from openframe.bus import Handler, Outcome
-from openframe.db import FindingRow, Lesson, Project, Snapshot, Thread
+from openframe.db import FindingRow, Lesson, Project, Snapshot, Thread, VisitSessionRow
 from openframe.pipeline.scan import Crawls, _unique_ids
 from openframe.schemas.events import Envelope
 from openframe.schemas.evidence import HypothesisPrior, PageSnapshot, Screenshot, Verified, validate_finding
@@ -44,14 +44,44 @@ def _snapshot(sessions: sessionmaker, snapshot_id: str) -> Snapshot:
         return snap
 
 
-def _audit_input(snap: Snapshot) -> AuditInput:
+def _audit_input(snap: Snapshot, sessions: list[dict] | None = None) -> AuditInput:
     return AuditInput(
         url=snap.final_url,
         metrics=snap.metrics,
         elements=snap.elements,
         text=snap.text,
         screenshots={s["viewport"]: Path(s["path"]).read_bytes() for s in snap.screenshots if Path(s["path"]).exists()},
+        sessions=sessions or [],
     )
+
+
+def _journeys(sessions: sessionmaker, project_id: str) -> list[dict]:
+    """The simulated visitors' journeys, condensed for the Auditor."""
+    with sessions() as s:
+        rows = s.scalars(
+            select(VisitSessionRow)
+            .where(VisitSessionRow.project_id == project_id, VisitSessionRow.arm.is_(None))
+            .order_by(VisitSessionRow.created_at)
+        ).all()
+        return [
+            {
+                "session_id": r.id,
+                "persona": r.persona,
+                "device": r.device,
+                "task": r.task,
+                "outcome": r.outcome,
+                "steps": [
+                    {k: st[k] for k in ("n", "url", "action", "target", "thought", "struggle", "result") if st.get(k)}
+                    for st in r.steps
+                ],
+            }
+            for r in rows
+        ]
+
+
+def session_step_counts(s: Session, project_id: str) -> dict[str, int]:
+    rows = s.scalars(select(VisitSessionRow).where(VisitSessionRow.project_id == project_id)).all()
+    return {r.id: len(r.steps) for r in rows}
 
 
 def _latest_findings(s: Session, snapshot_id: str) -> dict[str, FindingRow]:
@@ -116,7 +146,7 @@ class AuditorAgent:
             return await self._answer(ctx)
         snapshot_id, *rejected_ids = ctx.input_refs
         snap = _snapshot(self.sessions, snapshot_id)
-        audit = _audit_input(snap)
+        audit = _audit_input(snap, _journeys(self.sessions, ctx.project_id))
         try:
             if rejected_ids:
                 with self.sessions() as s:
@@ -265,6 +295,7 @@ def validator_handler(sessions: sessionmaker) -> Handler:
                 snap.html,
                 [Screenshot(x["id"], x["viewport"], x["width"], x["height"]) for x in snap.screenshots],
                 snap.metrics,
+                session_step_counts(s, env.project_id),
             )
             # The hypothesis prior counts real experiments only: simulated lessons are never evidence.
             past = s.scalars(

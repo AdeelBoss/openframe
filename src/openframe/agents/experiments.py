@@ -1,13 +1,16 @@
 """Launcher, Analyst (with the simulator) and Librarian. All three are code, not models: publishing,
 statistics and record-keeping must be predictable and explainable.
 
-Launcher   publishes the approved variants as an experiment with a fixed, even split.
+Launcher   publishes the approved variants as an experiment with a fixed, even split. On the demo store
+           only, it also applies a change that helped: as an applied change, which the snippet already
+           on the store's pages applies for every visitor. The store's own files are never touched.
 Analyst    reads the counts per allocation epoch, runs the Bayesian analysis, publishes results
            updates, trips guardrails (error rate, sample ratio mismatch) and concludes when a stopping
            rule is met. Adaptive allocation is used only where enabled (by default: simulation).
 Simulator  generates visitors for simulation experiments only, so a demo can run in minutes. Its
            traffic can never reach a real experiment (the store refuses it).
 Librarian  turns the outcome into a lesson; simulated lessons are labeled and never used as evidence.
+           (So are lessons from an AI-visitor comparison of a demo change: AI behavior, not people.)
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from openframe.agents.runtime import AgentError, TaskContext
 from openframe.db import ExperimentRow, FindingRow, Lesson, MessageRow, Project, VariantRow
 from openframe.schemas.events import Envelope
 from openframe.stats import Rules, analyze
-from openframe.store import CollectedEvent, Store, analysis_input, insert_simulated_events
+from openframe.store import CollectedEvent, Store, StoreError, analysis_input, insert_simulated_events
 
 
 def _project(store: Store, project_id: str) -> Project:
@@ -39,12 +42,30 @@ def _project(store: Store, project_id: str) -> Project:
         return project
 
 
+def demo_hosts() -> frozenset[str]:
+    """Hosts OpenFrame may change: the demo store only (OPENFRAME_DEMO_HOSTS, default "demo")."""
+    return frozenset(
+        h.strip().lower() for h in (os.environ.get("OPENFRAME_DEMO_HOSTS") or "demo").split(",") if h.strip()
+    )
+
+
+def is_demo_url(url: str) -> bool:
+    return (urlsplit(url).hostname or "").lower() in demo_hosts()
+
+
+def demo_site_id() -> str:
+    """The site id on the demo store's snippet tag (data-site), OPENFRAME_DEMO_SITE_ID, default "demo"."""
+    return os.environ.get("OPENFRAME_DEMO_SITE_ID") or "demo"
+
+
 @dataclass
 class LauncherAgent:
     store: Store
     actor: str = "launcher"
 
     async def perform(self, ctx: TaskContext) -> list[Envelope]:
+        if ctx.kind == "ship":
+            return await self._ship(ctx)
         project = _project(self.store, ctx.project_id)
         d = project.data
         goal = d.get("goal")
@@ -81,6 +102,41 @@ class LauncherAgent:
                 "experiment.published",
                 {"experiment_id": experiment_id, "mode": row.mode, "config_version": row.version, "epoch": row.epoch},
                 correlation=experiment_id,
+            )
+        ]
+
+    async def _ship(self, ctx: TaskContext) -> list[Envelope]:
+        """Applies an approved change to the demo store the way OpenFrame changes any site: through its
+        snippet, for every visitor on that page. The store's own files are never touched."""
+        project = _project(self.store, ctx.project_id)
+        url = project.start_url
+        if not is_demo_url(url):
+            raise AgentError("tool_error", "only the demo store can be changed", retryable=False)
+        (variant_id,) = ctx.input_refs
+        with self.store.sessions() as s:
+            variant = s.get(VariantRow, variant_id)
+            ops = list(variant.ops) if variant and variant.status == "passed" else None
+            summary = variant.summary if variant else ""
+        if not ops:
+            raise AgentError("tool_error", "only a change that passed QA can be applied", retryable=False)
+        page = urlsplit(url).path or "/"
+        try:
+            change_id = self.store.apply_change(
+                site_id=demo_site_id(),
+                pages=[page],
+                ops=ops,
+                variant_id=variant_id,
+                project_id=project.id,
+                summary=summary,
+            )
+        except StoreError as exc:
+            raise AgentError("tool_error", f"could not apply the change: {exc}", retryable=False) from exc
+        ctx.result_refs, ctx.summary = [change_id], f"applied {len(ops)} change(s) to {page} through the snippet"
+        return [
+            ctx.emit(
+                "change.shipped",
+                {"variant_id": variant_id, "change_id": change_id, "page_url": url, "path": page},
+                correlation=variant_id,
             )
         ]
 
@@ -339,6 +395,13 @@ class LibrarianAgent:
                 effect = f"{lift:+.1%} estimated lift (95% interval {lo:+.1%} to {hi:+.1%}), {p_beat:.0%} chance better than control"
         outcome = d.get("outcome") or (concluded.payload["outcome"] if concluded else "unknown")
         label = " Simulated traffic: an illustration, not evidence." if mode == "simulation" else ""
+        comparison = d.get("comparison")
+        if comparison and comparison.get("comparison_id") == experiment_id:
+            # A before/after comparison by AI visitors (demo store): never evidence about real people.
+            mode, lift, p_beat = "simulation", None, None
+            outcome = "winner" if comparison["outcome"] == "better" else "no_difference"
+            effect = comparison["reason"].rstrip(".")
+            label = " AI visitors, small sample: a usability check, not evidence about real people."
         summary = f"{heuristic} on the {page_type} page: {outcome}. {effect}.{label}"
         lesson_id = f"les_{secrets.token_hex(5)}"
         with self.store.sessions.begin() as s:

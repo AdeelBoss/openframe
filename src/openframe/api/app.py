@@ -214,7 +214,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_site(site)
         # no-cache: pausing an experiment must reach browsers within the snippet's own 60 s cache.
         return JSONResponse(
-            {"site": site, "experiments": store.snippet_config(site)}, headers={"Cache-Control": "no-cache"}
+            {"site": site, "experiments": store.snippet_config(site), "applied": store.applied_config(site)},
+            headers={"Cache-Control": "no-cache"},
         )
 
     @app.post("/v1/collect", status_code=204)
@@ -369,6 +370,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                         "revision": v.revision,
                         "status": v.status,
                         "ops": v.ops,
+                        "summary": v.summary,
                         "rationale": v.rationale,
                         "qa_reasons": v.qa_reasons,
                         "screenshots": sorted(v.screenshots),

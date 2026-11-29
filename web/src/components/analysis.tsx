@@ -1,8 +1,8 @@
 "use client";
 
-import type { Agent, Analysis, FeedLine, Finding, Hypothesis, Score, Variant } from "@/lib/api";
-import { screenshotUrl, variantShotUrl } from "@/lib/api";
-import { useEffect, useRef } from "react";
+import type { Agent, Analysis, FeedLine, Finding, Hypothesis, Score, Variant, Visitor } from "@/lib/api";
+import { screenshotUrl, variantShotUrl, visitStepUrl } from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
 
 const STATUS_STYLE: Record<string, string> = {
   waiting: "text-muted border-line",
@@ -22,7 +22,7 @@ function StatusIcon({ status }: { status: string }) {
 
 export function AgentPipeline({ agents }: { agents: Agent[] }) {
   return (
-    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
       {agents.map((a, i) => (
         <li key={a.key} className={`rounded-xl border bg-panel p-3 ${STATUS_STYLE[a.status]}`}>
           <div className="flex items-center justify-between gap-2">
@@ -41,13 +41,21 @@ export function AgentPipeline({ agents }: { agents: Agent[] }) {
   );
 }
 
-export function ScoreCard({ score }: { score: Score }) {
+export function ScoreCard({ score, previous }: { score: Score; previous?: Analysis["previous_score"] }) {
   const r = 46;
   const circ = 2 * Math.PI * r;
   const color = score.overall >= 80 ? "var(--ok)" : score.overall >= 60 ? "var(--warn)" : "var(--bad)";
   return (
     <section className="rounded-2xl border border-line bg-panel p-5">
-      <h2 className="text-sm font-semibold">Page health</h2>
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h2 className="text-sm font-semibold">Page health</h2>
+        {previous && (
+          <span className={`text-xs ${score.overall > previous.overall ? "text-ok" : score.overall < previous.overall ? "text-bad" : "text-muted"}`}>
+            {previous.overall} → {score.overall} since the analysis of {new Date(previous.created_at).toLocaleString()}
+            {previous.change_applied ? ", before its change was applied" : ""}
+          </span>
+        )}
+      </div>
       <div className="mt-3 flex items-center gap-5">
         <svg width="120" height="120" viewBox="0 0 120 120" role="img" aria-label={`Page health ${score.overall} out of 100`}>
           <circle cx="60" cy="60" r={r} fill="none" stroke="var(--line)" strokeWidth="10" />
@@ -184,12 +192,16 @@ export function VariantPreview({ id, variants }: { id: string; variants: Variant
         </span>
         <span className="text-xs text-muted">for {shown.finding_ids.join(", ")} · revision {shown.revision}</span>
       </div>
-      <p className="mt-2 text-sm text-muted">{shown.rationale}</p>
-      <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm">
-        {shown.changes.map((c, i) => (
-          <li key={i}>{c}</li>
-        ))}
-      </ul>
+      <p className="mt-2 text-base font-medium">{shown.summary || shown.changes[0]}</p>
+      <details className="mt-2 text-sm text-muted">
+        <summary className="cursor-pointer">Exact changes ({shown.changes.length}) and the Builder&apos;s reasoning</summary>
+        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-foreground">
+          {shown.changes.map((c, i) => (
+            <li key={i}>{c}</li>
+          ))}
+        </ul>
+        {shown.rationale && <p className="mt-2">{shown.rationale}</p>}
+      </details>
       {(has("desktop_before") || has("mobile_before")) && (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {has("desktop_before") && <Shot src={variantShotUrl(id, shown.id, "desktop_before")} alt="Desktop, original" caption="Desktop, original" />}
@@ -211,10 +223,91 @@ export function VariantPreview({ id, variants }: { id: string; variants: Variant
   );
 }
 
+const OUTCOME: Record<Visitor["outcome"], [string, string]> = {
+  succeeded: ["Got there", "bg-ok/15 text-ok"],
+  gave_up: ["Gave up", "bg-bad/15 text-bad"],
+  step_limit: ["Ran out of steps", "bg-bad/15 text-bad"],
+  blocked: ["Couldn't continue", "bg-muted/15 text-muted"],
+};
+
+export function Journey({ id, v }: { id: string; v: Visitor }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [label, style] = OUTCOME[v.outcome] ?? [v.outcome, ""];
+  const shown = v.steps.find((s) => s.n === open);
+  return (
+    <article className="rounded-2xl border border-line bg-panel p-4">
+      <header className="flex flex-wrap items-center gap-2">
+        <h3 className="font-medium">{v.persona}</h3>
+        <span className="text-xs text-muted">{v.device}</span>
+        <span className={`ml-auto rounded-full px-2 py-0.5 text-xs font-medium ${style}`}>{label}</span>
+      </header>
+      <p className="mt-1 text-sm text-muted">Task: {v.task}</p>
+      {v.struggles.length > 0 && (
+        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm">
+          {v.struggles.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ul>
+      )}
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer text-muted">Step by step ({v.steps.length})</summary>
+        <ol className="mt-2 space-y-2">
+          {v.steps.map((s) => (
+            <li key={s.n} className={`border-l-2 pl-2 ${s.struggle ? "border-bad" : "border-line"}`}>
+              <p>
+                <span className="font-mono text-xs text-muted">{s.n}.</span> {s.thought || s.action}
+              </p>
+              <p className="text-xs text-muted">
+                {s.action}
+                {s.target ? ` "${s.target}"` : ""}
+                {s.text ? ` → "${s.text}"` : ""}
+                {s.result ? ` · ${s.result}` : ""}
+              </p>
+              {s.struggle && <p className="text-xs text-bad">Struggle: {s.struggle}</p>}
+              {s.blocked.length > 0 && <p className="text-xs text-muted">Blocked for safety: {s.blocked.join("; ")}</p>}
+              {s.screenshot && (
+                <button type="button" onClick={() => setOpen(open === s.n ? null : s.n)} className="text-xs text-accent underline-offset-2 hover:underline">
+                  {open === s.n ? "Hide screen" : "Show screen"}
+                </button>
+              )}
+              {shown && shown.n === s.n && (
+                <div className="mt-2">
+                  <Shot src={visitStepUrl(id, v.id, s.n)} alt={`What ${v.persona} saw at step ${s.n}`} caption={s.url} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </article>
+  );
+}
+
+export function VisitorJourneys({ id, visitors }: { id: string; visitors: Visitor[] }) {
+  return (
+    <section>
+      <h2 className="mb-1 text-sm font-semibold">Simulated visitors</h2>
+      <p className="mb-2 text-xs text-muted">
+        AI visitors tried to use the site, read-only: they can browse and type, but forms are never submitted. Their
+        struggles become evidence the Auditor can cite. They are a simulation, not real user data.
+      </p>
+      <div className="grid gap-3 md:grid-cols-3">
+        {visitors.map((v) => (
+          <Journey key={v.id} id={id} v={v} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 const AGENT_NAME: Record<string, string> = {
   api: "You",
   orchestrator: "Orchestrator",
   scout: "Scout",
+  visitor: "Visitors",
+  launcher: "Launcher",
+  analyst: "Analyst",
+  librarian: "Librarian",
   auditor: "Auditor",
   validator: "Validator",
   strategist: "Strategist",

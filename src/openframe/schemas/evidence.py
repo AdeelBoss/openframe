@@ -66,7 +66,15 @@ class MetricEvidence(_Strict):
     value: float
 
 
-Evidence = Annotated[DomEvidence | ScreenshotEvidence | MetricEvidence, Field(discriminator="type")]
+class SessionEvidence(_Strict):
+    """A step a simulated visitor recorded (an AI usability walkthrough, not a real person)."""
+
+    type: Literal["session"]
+    session_id: Annotated[str, Field(min_length=1, max_length=64)]
+    step: Annotated[int, Field(ge=0, le=20)]
+
+
+Evidence = Annotated[DomEvidence | ScreenshotEvidence | MetricEvidence | SessionEvidence, Field(discriminator="type")]
 
 
 class PredictedEffect(_Strict):
@@ -106,6 +114,8 @@ class PageSnapshot:
     screenshots: list[Screenshot]
     #: Measured values, e.g. cta_size_ratio, min_contrast_ratio, form_field_count.
     metrics: dict[str, float] = field(default_factory=dict)
+    #: Simulated visitors' sessions for this page: session id -> number of recorded steps.
+    sessions: dict[str, int] = field(default_factory=dict)
 
 
 class HypothesisPrior(_Strict):
@@ -187,8 +197,18 @@ def _normalize_url(url: str) -> str:
 
 
 def _check_evidence(
-    ev: DomEvidence | ScreenshotEvidence | MetricEvidence, snapshot: PageSnapshot, rel_tol: float, abs_tol: float
+    ev: DomEvidence | ScreenshotEvidence | MetricEvidence | SessionEvidence,
+    snapshot: PageSnapshot,
+    rel_tol: float,
+    abs_tol: float,
 ) -> tuple[bool, str]:
+    if isinstance(ev, SessionEvidence):
+        steps = snapshot.sessions.get(ev.session_id)
+        if steps is None:
+            return False, f'visitor session "{ev.session_id}" does not exist for this page'
+        if ev.step > steps:
+            return False, f'visitor session "{ev.session_id}" has {steps} step(s), not step {ev.step}'
+        return True, f'step {ev.step} of simulated visitor session "{ev.session_id}" exists'
     if isinstance(ev, DomEvidence):
         try:
             count = len(_tree(snapshot).css(ev.selector))

@@ -7,7 +7,13 @@ Limits, before any model is called:
 - the URL must pass the same safety policy the crawler uses (no private or local addresses);
 - each client may start OPENFRAME_ANALYSES_PER_HOUR analyses per hour (default 10);
 - all projects together may spend OPENFRAME_DAILY_BUDGET_USD per day (default 1.00), estimated;
-- the same URL analyzed in the last 24 hours returns that analysis instead of starting a new one.
+- the same URL and goal analyzed in the last 24 hours returns that analysis instead of starting a new
+  one, unless the visitor asks to run it again ("fresh"), or the demo store changed since. A run still
+  in progress is always returned.
+
+Approval (demo store only): a finished analysis of the demo store whose previewed change passed QA may
+be approved. It runs as a simulated test, and a winner is applied to the demo store's files, so the
+next analysis shows whether the page improved. Other sites are only ever analyzed, never changed.
 
 The view shows what the page needs and nothing internal: no raw payloads, no admin data.
 """
@@ -28,8 +34,19 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from openframe.agents.experiments import demo_site_id, is_demo_url
 from openframe.bus import publish
-from openframe.db import FindingRow, LlmCall, MessageRow, Project, Snapshot, Task, VariantRow
+from openframe.db import (
+    FindingRow,
+    Lesson,
+    LlmCall,
+    MessageRow,
+    Project,
+    Snapshot,
+    Task,
+    VariantRow,
+    VisitSessionRow,
+)
 from openframe.schemas.events import Envelope
 from openframe.score import page_health
 from openframe.security.urls import UrlBlocked, UrlPolicy
@@ -37,6 +54,7 @@ from openframe.store import Store
 
 AGENTS = [
     ("scout", "Scout", "Captures the page on desktop and mobile"),
+    ("visitor", "Visitors", "Simulated visitors try to use the site (AI walkthrough)"),
     ("auditor", "Auditor", "Finds what may cost conversions, with evidence"),
     ("validator", "Validator", "Checks every piece of evidence against the page"),
     ("strategist", "Strategist", "Turns verified findings into ranked test ideas"),
@@ -45,17 +63,25 @@ AGENTS = [
 ]
 TASK_KINDS = {
     "scout": {"scan"},
+    "visitor": {"visit"},
     "auditor": {"audit", "answer"},
     "strategist": {"strategize"},
     "builder": {"build"},
     "qa_guard": {"qa"},
 }
 REUSE_WINDOW = timedelta(hours=24)
+DONE = ("REPORT_READY", "NOTHING_TO_TEST", "FAILED", "CANCELLED", "LEARNING_SAVED")
+#: States of the AI comparison that follows an approved demo analysis.
+TEST_STATES = ("COMPARING", "SHIPPING", "COMPLETED", "LEARNING_SAVED")
 
 
 class AnalyzeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: Annotated[str, Field(min_length=4, max_length=2000)]
+    #: Optional: what one simulated visitor should try to do, e.g. "buy a bag of coffee".
+    goal: Annotated[str, Field(max_length=300)] = ""
+    #: Run again instead of returning a recent analysis of the same page. Limits and budget still apply.
+    fresh: bool = False
 
 
 def access_codes() -> set[str]:
@@ -91,6 +117,20 @@ def _feed_text(m: MessageRow) -> str | None:
     match m.type:
         case "project.created":
             return f"Started an analysis of {p['start_url']}"
+        case "session.recorded":
+            outcome = {
+                "succeeded": "reached the goal",
+                "gave_up": "gave up",
+                "step_limit": "ran out of steps",
+                "blocked": "could not open the page",
+            }[p["outcome"]]
+            first = f" First struggle: {p['struggles'][0]}" if p["struggles"] else ""
+            where = {"control": " on the original page", "variant": " on the page with the change"}.get(
+                p.get("arm") or "", ""
+            )
+            return (
+                f"Simulated visitor ({p['persona']}, {p['device']}){where} {outcome} after {p['steps']} step(s).{first}"
+            )
         case "site.crawled":
             return f"Captured the page on desktop and mobile ({p['blocked_requests']} unsafe requests blocked)"
         case "finding.proposed":
@@ -115,7 +155,58 @@ def _feed_text(m: MessageRow) -> str | None:
             return f"Problem ({p['error_kind']}): {p['detail']}" + (" Retrying." if p["retryable"] else "")
         case "decision.recorded":
             return f"{p['decision']}: {p['reason']}"
+        case "experiment.published":
+            return (
+                f"Started the {p['mode']} test {p['experiment_id']}: visitors split between the original and the change"
+            )
+        case "guardrail.tripped":
+            return f"Paused the test: {p['rule']} at {p['value']:g} (limit {p['threshold']:g})"
+        case "experiment.concluded":
+            return f"Test finished ({p['outcome'].replace('_', ' ')}): {p['summary']}"
+        case "comparison.recorded":
+            verdict = "The change helped" if p["outcome"] == "better" else "The change did not help"
+            return f"{verdict}: {p['reason']}"
+        case "change.shipped":
+            return f"Applied the change to the demo store's page {p['path']}, through its snippet"
+        case "learning.saved":
+            return f"Saved the lesson: {p['effect']}"
     return None
+
+
+def _health(s: Any, snapshot_id: str | None) -> dict | None:
+    if not snapshot_id:
+        return None
+    rows = s.scalars(
+        select(FindingRow).where(FindingRow.snapshot_id == snapshot_id).order_by(FindingRow.id, FindingRow.attempt)
+    ).all()
+    latest = {r.id: r for r in rows}
+    return page_health(
+        {"category": r.data.get("category"), "priority": r.data.get("priority"), "confidence": r.confidence}
+        for r in latest.values()
+        if r.status == "verified"
+    )
+
+
+def approval_status(project: Project, variants: list[VariantRow], demo_ready: bool) -> dict:
+    """Whether this analysis's change may be approved, and if not, why (in plain words)."""
+    d = project.data
+    current = [
+        v.id
+        for v in variants
+        if v.hypothesis_id == d.get("chosen") and v.revision == d.get("revision") and v.status == "passed"
+    ]
+    reason = ""
+    if d.get("comparison") or project.state in TEST_STATES:
+        reason = "Already approved."
+    elif not is_demo_url(project.start_url):
+        reason = "OpenFrame only analyzes this site. Changes can be applied to the demo store only."
+    elif not demo_ready:
+        reason = "The demo store is not set up on this server, so nothing can be applied to it."
+    elif project.state != "REPORT_READY":
+        reason = "The analysis has not finished."
+    elif not current:
+        reason = "Only a change that passed QA on desktop and mobile can be approved."
+    return {"allowed": not reason, "reason": reason, "variant_ids": current if not reason else []}
 
 
 def _agent_status(agent: str, tasks: list[Task], findings: dict[str, dict], project: Project) -> tuple[str, str]:
@@ -130,6 +221,8 @@ def _agent_status(agent: str, tasks: list[Task], findings: dict[str, dict], proj
         if pending:
             return "working", f"Checking {pending} finding(s)"
         return "done", f"{verified} verified, {len(findings) - verified} rejected"
+    if agent == "visitor" and not project.data.get("visitors"):
+        return "skipped", "Not requested"
     mine = [t for t in tasks if t.kind in TASK_KINDS[agent]]
     if not mine:
         return ("skipped", "Not needed") if terminal else ("waiting", "")
@@ -167,7 +260,40 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
             s.scalars(select(VariantRow).where(VariantRow.project_id == project_id).order_by(VariantRow.created_at))
         )
         messages = list(
-            s.scalars(select(MessageRow).where(MessageRow.project_id == project_id).order_by(MessageRow.created_at))
+            s.scalars(
+                select(MessageRow)
+                .where(MessageRow.project_id == project_id, MessageRow.type != "results.update")
+                .order_by(MessageRow.created_at)
+            )
+        )
+        # The analysis of the same page before this one, to show whether the score changed.
+        previous = s.scalars(
+            select(Project)
+            .where(
+                Project.start_url == project.start_url,
+                Project.created_at < project.created_at,
+                Project.data["purpose"].astext == "analysis",
+                Project.state.notin_(["FAILED", "CANCELLED", "NOTHING_TO_TEST", "CREATED", "SCANNING"]),
+            )
+            .order_by(Project.created_at.desc())
+        ).first()
+        previous_score = None
+        if previous is not None:
+            health = _health(s, previous.data.get("snapshot_id"))
+            if health is not None:
+                previous_score = {
+                    "id": previous.id,
+                    "overall": health["overall"],
+                    "created_at": previous.created_at.isoformat(),
+                    "change_applied": bool(previous.data.get("shipped")),
+                }
+        test = _test_view(s, project, tasks)
+        journeys = list(
+            s.scalars(
+                select(VisitSessionRow)
+                .where(VisitSessionRow.project_id == project_id, VisitSessionRow.arm.is_(None))
+                .order_by(VisitSessionRow.created_at)
+            )
         )
         cost = float(
             s.scalar(select(func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(LlmCall.project_id == project_id)) or 0
@@ -224,9 +350,10 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
         "id": project.id,
         "url": project.start_url,
         "state": project.state,
-        "done": project.state in ("REPORT_READY", "NOTHING_TO_TEST", "FAILED", "CANCELLED"),
+        "done": project.state in DONE,
         "failure_reason": project.failure_reason,
         "created_at": project.created_at.isoformat(),
+        "goal": project.data.get("visitor_goal") or "",
         "agents": agents,
         "screenshots": [
             {"viewport": x["viewport"], "width": x["width"], "height": x["height"]} for x in snap.screenshots
@@ -235,7 +362,11 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
         else [],
         "metrics": {k: v for k, v in (snap.metrics.items() if snap else []) if k in METRICS_SHOWN},
         "findings": findings,
+        "visitors": [_journey(j) for j in journeys],
         "score": page_health(verified) if snap and project.state not in ("SCANNING", "CREATED") else None,
+        "previous_score": previous_score,
+        "approval": approval_status(project, variants, store.site(demo_site_id()) is not None),
+        "test": test,
         "hypotheses": hypotheses,
         "variants": [
             {
@@ -243,6 +374,7 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
                 "status": v.status,
                 "revision": v.revision,
                 "finding_ids": v.finding_ids,
+                "summary": v.summary,
                 "rationale": v.rationale,
                 "changes": [_describe_op(op) for op in v.ops],
                 "qa_reasons": v.qa_reasons,
@@ -252,6 +384,77 @@ def analysis_view(store: Store, project_id: str) -> dict[str, Any]:
         ],
         "feed": feed,
         "cost_usd": round(cost, 4),
+    }
+
+
+TEST_STEPS = [
+    ("visitor", "Visitors", "AI visitors try the same tasks on the original and on the change", {"compare"}),
+    ("shipper", "Launcher", "Applies the change to the demo store, if it helped", {"ship"}),
+    ("librarian", "Librarian", "Saves what was learned", {"learn"}),
+]
+
+
+def _test_view(s: Any, project: Project, tasks: list[Task]) -> dict | None:
+    """The AI comparison after an approved demo analysis, or None before approval."""
+    d = project.data
+    if project.state not in TEST_STATES and not d.get("comparison"):
+        return None
+    steps = []
+    for key, name, role, kinds in TEST_STEPS:
+        mine = [t for t in tasks if t.kind in kinds]
+        if not mine:
+            skipped = project.state in ("COMPLETED", "LEARNING_SAVED")
+            status = "skipped" if skipped else "waiting"
+            detail = "The change did not help, so nothing was applied" if key == "shipper" and skipped else ""
+        else:
+            last = mine[-1]
+            status = {"running": "working", "failed": "failed", "timed_out": "failed"}.get(last.status, "done")
+            detail = (last.error or "")[:200] if status == "failed" else ""
+        steps.append({"key": key, "name": name, "role": role, "status": status, "detail": detail})
+    lesson = s.get(Lesson, d["lesson_id"]) if d.get("lesson_id") else None
+    comparison = d.get("comparison")
+    rows = s.scalars(
+        select(VisitSessionRow)
+        .where(VisitSessionRow.project_id == project.id, VisitSessionRow.arm.is_not(None))
+        .order_by(VisitSessionRow.created_at)
+    ).all()
+    arms: dict[str, list[dict]] = {"control": [], "variant": []}
+    for r in rows:
+        arms.setdefault(r.arm or "control", []).append(_journey(r))
+    return {
+        "state": project.state,
+        "done": project.state in DONE,
+        "steps": steps,
+        "comparison": {k: comparison[k] for k in ("control", "variant", "outcome", "reason")} if comparison else None,
+        "journeys": arms,
+        "shipped": d.get("shipped"),
+        "lesson": lesson.summary if lesson else None,
+    }
+
+
+def _journey(j: VisitSessionRow) -> dict:
+    return {
+        "id": j.id,
+        "persona": j.persona,
+        "device": j.device,
+        "task": j.task,
+        "outcome": j.outcome,
+        "struggles": j.struggles,
+        "steps": [
+            {
+                "n": st["n"],
+                "action": st["action"],
+                "target": st.get("target", ""),
+                "text": st.get("text", ""),
+                "thought": st.get("thought", ""),
+                "struggle": st.get("struggle", ""),
+                "result": st.get("result", ""),
+                "url": st.get("url", ""),
+                "blocked": st.get("blocked", []),
+                "screenshot": bool(st.get("screenshot")),
+            }
+            for st in j.steps
+        ],
     }
 
 
@@ -314,9 +517,19 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
                     Project.data["purpose"].astext == "analysis",
                 )
                 .order_by(Project.created_at.desc())
-            ).first()
-            if recent is not None:
-                return {"id": recent.id, "reused": True}
+            ).all()
+            goal = body.goal.strip()
+            changed = store.applied_changed_at(demo_site_id()) if is_demo_url(url) else None
+            same = [
+                p
+                for p in recent
+                if (p.data.get("visitor_goal") or "") == goal and (changed is None or p.created_at > changed)
+            ]
+            running = next((p for p in same if p.state not in DONE), None)
+            if running is not None:
+                return {"id": running.id, "reused": True}  # never two runs of the same page at once
+            if same and not body.fresh:
+                return {"id": same[0].id, "reused": True}
             today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
             spent = float(
                 s.scalar(select(func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(LlmCall.created_at >= today)) or 0
@@ -343,6 +556,8 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
                     "start_url": url,
                     "goal_metric": "conversions",
                     "purpose": "analysis",
+                    "visitors": int(os.environ.get("OPENFRAME_ANALYSIS_VISITORS") or 3),
+                    **({"visitor_goal": body.goal.strip()} if body.goal.strip() else {}),
                     "mode": "real",
                 },
             }
@@ -350,6 +565,55 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
         with store.sessions.begin() as s:
             publish(s, env)
         return {"id": project_id, "reused": False}
+
+    @router.post("/v1/analyses/{project_id}/approve", status_code=202)
+    def approve(project_id: str, request: Request) -> dict:
+        """Demo store only: test the previewed change with simulated visitors; apply it if it wins."""
+        require_code(request)
+        with store.sessions() as s:
+            project = s.get(Project, project_id)
+            if project is None or project.data.get("purpose") != "analysis":
+                raise HTTPException(404, "unknown analysis")
+            variants = list(s.scalars(select(VariantRow).where(VariantRow.project_id == project_id)))
+            status = approval_status(project, variants, store.site(demo_site_id()) is not None)
+        if not status["allowed"]:
+            raise HTTPException(409, status["reason"])
+        env = Envelope.model_validate(
+            {
+                "type": "approval.granted",
+                "producer": "api",
+                "to": "orchestrator",
+                "project_id": project_id,
+                "correlation_id": project_id,
+                "payload": {"variant_ids": status["variant_ids"], "decided_by": "access-code"},
+            }
+        )
+        with store.sessions.begin() as s:
+            publish(s, env)
+        return {"id": project_id, "approved": True}
+
+    @router.get("/v1/demo")
+    def demo_status(request: Request) -> dict:
+        """The demo store's applied changes: what its snippet applies for every visitor."""
+        require_code(request)
+        site = demo_site_id()
+        changes = store.applied_changes(site)
+        return {
+            "enabled": store.site(site) is not None,
+            "changed_pages": sorted({p for c in changes for p in c.pages}),
+            "changes": [
+                {"id": c.id, "pages": c.pages, "summary": c.summary, "created_at": c.created_at.isoformat()}
+                for c in changes
+            ],
+        }
+
+    @router.post("/v1/demo/reset")
+    def demo_reset(request: Request) -> dict:
+        """Removes the demo store's applied changes: its snippet shows the original pages again."""
+        require_code(request)
+        if store.site(demo_site_id()) is None:
+            raise HTTPException(409, "The demo store is not set up on this server.")
+        return {"ok": True, "removed": store.remove_applied(demo_site_id())}
 
     @router.get("/v1/analyses/{project_id}")
     def view(project_id: str, request: Request) -> dict:
@@ -378,6 +642,16 @@ def build_router(store: Store, policy: UrlPolicy | None = None) -> APIRouter:
         if shot is None:
             raise HTTPException(404, "no screenshot yet")
         return FileResponse(shot["path"], media_type="image/png")
+
+    @router.get("/v1/analyses/{project_id}/visits/{session_id}/{step}")
+    def visit_step(project_id: str, session_id: str, step: int, request: Request) -> FileResponse:
+        require_code(request)
+        with store.sessions() as s:
+            row = s.get(VisitSessionRow, session_id)
+        shot = next((st.get("screenshot") for st in (row.steps if row else []) if st.get("n") == step), None)
+        if row is None or row.project_id != project_id or not shot:
+            raise HTTPException(404, "no such step")
+        return FileResponse(shot, media_type="image/png")
 
     @router.get("/v1/analyses/{project_id}/variants/{variant_id}/{name}")
     def variant_screenshot(

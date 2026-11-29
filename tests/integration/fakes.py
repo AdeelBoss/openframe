@@ -280,3 +280,111 @@ class CleanPreviewer:
             for v in ("desktop", "mobile")
         ]
         return PreviewResult(url, url, views, [], 5)
+
+
+# ---- Simulated visitors ----------------------------------------------------------------------------
+
+from openframe.agents.visitor import Decision, Persona
+from openframe.browser.visit import PageState
+
+
+def page_state(url: str = "https://shop.example.com/", note: str = "opened the page") -> PageState:
+    return PageState(
+        url=url,
+        title="Shop",
+        screenshot=PNG,
+        elements=[{"ref": 1, "tag": "a", "kind": "link", "text": "Shop", "href": "/shop", "on_screen": True}],
+        text="Coffee Shop Subscribe",
+        scroll_y=0,
+        page_height=1200,
+        viewport_height=800,
+        note=note,
+    )
+
+
+class FakeVisit:
+    def __init__(self) -> None:
+        self.actions: list[dict] = []
+        self.closed = False
+
+    async def act(self, action: dict) -> PageState:
+        self.actions.append(action)
+        return page_state("https://shop.example.com/shop", f"did {action['action']}")
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeVisits:
+    """A Visits browser without a browser. ``fail_open``: devices whose page won't open."""
+
+    def __init__(self, fail_open: frozenset[str] = frozenset()) -> None:
+        self.fail_open = fail_open
+        self.visits: list[FakeVisit] = []
+        self.ops: list[list[dict] | None] = []
+
+    async def open(self, url: str, device: str, ops: list[dict] | None = None) -> tuple[FakeVisit, PageState]:
+        from openframe.browser.crawler import CrawlError
+
+        if device in self.fail_open:
+            raise CrawlError("navigation", "scripted failure")
+        visit = FakeVisit()
+        self.visits.append(visit)
+        self.ops.append(ops)
+        state = page_state(url)
+        if ops:  # the change makes the price visible
+            state.text += " Price: 12 EUR"
+        return visit, state
+
+
+class FakeVisitorModel:
+    """Each persona clicks once, notes a struggle, and finishes. ``broken_personas`` falls back to defaults."""
+
+    def __init__(self, broken_personas: bool = False, fail_decide: AgentError | None = None) -> None:
+        self.broken_personas = broken_personas
+        self.fail_decide = fail_decide
+        self.goals: list[str | None] = []
+
+    async def personas(self, url: str, page_text: str, goal: str | None, count: int) -> list[Persona]:
+        self.goals.append(goal)
+        if self.broken_personas:
+            raise AgentError("invalid_output", "scripted", retryable=True)
+        return [Persona(f"Visitor {i}", "mobile" if i % 2 else "desktop", goal or "Buy coffee") for i in range(count)]
+
+    async def decide(self, persona: Persona, state: PageState, history: list[dict], step: int) -> Decision:
+        if self.fail_decide:
+            raise self.fail_decide
+        if step == 1:
+            return Decision("click", "The shop link looks right", ref=1, struggle="The price is not shown anywhere")
+        return Decision("done", "I found the shop", success=True)
+
+
+@dataclass
+class SessionCitingAuditor(FakeAuditor):
+    """Cites the first simulated visitor's step 1, plus one made-up session that must be rejected."""
+
+    seen_sessions: list[dict] = field(default_factory=list)
+
+    async def propose(self, audit: AuditInput) -> list[dict]:
+        self.seen_sessions = audit.sessions
+        real = audit.sessions[0]["session_id"] if audit.sessions else "ses_none"
+        cited = finding("f_s")
+        cited["evidence"] = [
+            {"type": "session", "session_id": real, "step": 1},
+            {"type": "dom", "selector": "section.hero a.btn", "expected_count": 3},
+        ]
+        cited["observation"] = "A simulated visitor reported that no price is shown"
+        invented = finding("f_x")
+        invented["evidence"] = [{"type": "session", "session_id": "ses_madeup", "step": 1}]
+        return [finding("f_1"), cited, invented]
+
+
+class PriceSeekingVisitor(FakeVisitorModel):
+    """Finds the price at once when the page shows it; otherwise scrolls, then gives up."""
+
+    async def decide(self, persona: Persona, state: PageState, history: list[dict], step: int) -> Decision:
+        if "Price" in state.text:
+            return Decision("done", "There is the price", success=True)
+        if step == 1:
+            return Decision("scroll", "No price here yet", struggle="The price is not shown")
+        return Decision("give_up", "I can't find the price")

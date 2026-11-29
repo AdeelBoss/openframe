@@ -9,6 +9,8 @@ from openframe.schemas.ops import DomOp, Experiment
 op_adapter = TypeAdapter(DomOp)
 
 ALLOWED = [
+    {"op": "setStyle", "selector": ".btn", "styles": {"display": "block", "width": "100%", "min-height": "48px"}},
+    {"op": "setStyle", "selector": ".actions", "styles": {"display": "flex", "gap": "0.75rem"}},
     {"op": "setText", "selector": "h1", "text": "Hello"},
     {"op": "setAttr", "selector": "a", "name": "href", "value": "/pricing"},
     {"op": "setAttr", "selector": "a", "name": "href", "value": "https://example.com/plans?x=1#top"},
@@ -31,6 +33,11 @@ ALLOWED = [
 ]
 
 BLOCKED = [
+    # layout properties take only specific values
+    {"op": "setStyle", "selector": "a", "styles": {"display": "contents"}},
+    {"op": "setStyle", "selector": "a", "styles": {"display": "grid"}},
+    {"op": "setStyle", "selector": "a", "styles": {"width": "calc(100% - 2px)"}},
+    {"op": "setStyle", "selector": "a", "styles": {"min-height": "48"}},
     # V1 has no HTML insertion and no move
     {"op": "insertHTML", "selector": "body", "position": "beforeend", "html": "<p>hi</p>"},
     {"op": "move", "selector": ".a", "target": ".b", "position": "beforeend"},

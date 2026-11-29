@@ -24,6 +24,8 @@ TEST_DATABASE_URL = os.environ.get(
     "OPENFRAME_TEST_DATABASE_URL", "postgresql+psycopg://openframe:openframe@127.0.0.1:15432/openframe_test"
 )
 TABLES = (
+    "applied_changes",
+    "visit_sessions",
     "llm_calls",
     "lessons",
     "variants",

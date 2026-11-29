@@ -114,8 +114,10 @@ def build_worker(settings: Settings | None = None) -> Worker:
     from openframe.agents.qa import ClaudeClaimReviewer, QAAgent
     from openframe.agents.strategist import ClaudeStrategist
     from openframe.agents.team import AuditorAgent, ScoutAgent, StrategistAgent, validator_handler
+    from openframe.agents.visitor import ClaudeVisitor, VisitorAgent
     from openframe.browser.crawler import Crawler
-    from openframe.browser.service import HttpCrawler
+    from openframe.browser.service import HttpCrawler, HttpVisitBrowser
+    from openframe.browser.visit import VisitBrowser
 
     settings = settings or Settings()
     sessions = make_sessionmaker(make_engine(settings.database_url))
@@ -147,6 +149,10 @@ def build_worker(settings: Settings | None = None) -> Worker:
             "No model access (set OPENFRAME_LLM_BASE_URL and OPENFRAME_LLM_API_KEY, or ANTHROPIC_API_KEY): the Auditor, Strategist and Builder are not running"
         )
     agents.append(QAAgent(crawler, sessions, settings.data_dir, reviewer))
+    if llm.available():
+        # Simulated visitors browse inside the isolated browser container when there is one.
+        visits = HttpVisitBrowser(browser_url) if browser_url else VisitBrowser(channel=settings.browser_channel)
+        agents.append(VisitorAgent(ClaudeVisitor(), visits, sessions, settings.data_dir))
 
     def pause(site_id: str, experiment_id: str) -> None:
         store.set_status(site_id, experiment_id, "paused")

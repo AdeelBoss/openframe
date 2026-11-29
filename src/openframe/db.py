@@ -270,6 +270,8 @@ class VariantRow(Base):
     revision: Mapped[int] = mapped_column(Integer)
     ops: Mapped[list] = mapped_column(JSONB)
     rationale: Mapped[str] = mapped_column(Text)
+    #: One plain sentence for people; the rationale holds the technical reasoning.
+    summary: Mapped[str] = mapped_column(Text, server_default="", default="")
     #: built, passed, failed
     status: Mapped[str] = mapped_column(String(16))
     qa_checks: Mapped[list] = mapped_column(JSONB, default=list)
@@ -295,6 +297,46 @@ class Lesson(Base):
     lift: Mapped[float | None] = mapped_column(Float, nullable=True)
     p_beat_control: Mapped[float | None] = mapped_column(Float, nullable=True)
     summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AppliedChange(Base):
+    """An approved change that is now part of a site: the snippet applies it for every visitor, on the
+    given pages, the way a winning variant is rolled out. The site's own files never change. Removing
+    it (removed_at) puts the original back."""
+
+    __tablename__ = "applied_changes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    site_id: Mapped[str] = mapped_column(ForeignKey("sites.id"))
+    #: Page paths, as in an experiment: "/", "/pricing", "/blog/*".
+    pages: Mapped[list] = mapped_column(JSONB)
+    ops: Mapped[list] = mapped_column(JSONB)
+    variant_id: Mapped[str] = mapped_column(String(64))
+    project_id: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class VisitSessionRow(Base):
+    """One simulated visitor's walkthrough: persona, task, every step, and how it ended.
+    AI behavior, not a real person's; always presented as such."""
+
+    __tablename__ = "visit_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    persona: Mapped[str] = mapped_column(Text)
+    device: Mapped[str] = mapped_column(String(16))
+    task: Mapped[str] = mapped_column(Text)
+    #: succeeded, gave_up, step_limit, blocked
+    outcome: Mapped[str] = mapped_column(String(16))
+    #: [{n, url, action, target, thought, struggle, note, blocked, screenshot}]
+    steps: Mapped[list] = mapped_column(JSONB)
+    struggles: Mapped[list] = mapped_column(JSONB)
+    #: None for the analysis's walkthrough; "control" or "variant" in a before/after comparison.
+    arm: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -18,6 +18,12 @@ States (see the blueprint's diagram):
 CREATED -> SCANNING -> AUDITING -> VALIDATING_FINDINGS -> STRATEGY -> BUILDING -> QA
   -> AWAITING_APPROVAL -> APPROVED -> PUBLISHED -> EXPERIMENT_RUNNING -> (ANALYZING) -> COMPLETED
   -> LEARNING_SAVED; plus REVISION (QA failed, transient), NOTHING_TO_TEST, FAILED, CANCELLED.
+
+An analysis (the "paste a URL" page) stops at REPORT_READY and never publishes. On the demo store only,
+a user may approve its previewed change: AI visitors try the same tasks on the original page and on the
+page with the change (COMPARING); if the change helped, it is applied to the demo store's files
+(SHIPPING), so a new analysis can show whether the page scores better.
+REPORT_READY -> COMPARING -> (SHIPPING) -> COMPLETED -> LEARNING_SAVED
 """
 
 from __future__ import annotations
@@ -50,12 +56,15 @@ MAX_REVISIONS = 2
 APPROVAL_EXPIRY = timedelta(days=14)
 DEADLINES = {
     "scan": timedelta(seconds=90),
+    "visit": timedelta(seconds=420),
     "audit": timedelta(seconds=180),
     "answer": timedelta(seconds=120),
     "strategize": timedelta(seconds=120),
     "build": timedelta(seconds=120),
     "qa": timedelta(seconds=120),
     "publish": timedelta(seconds=60),
+    "compare": timedelta(seconds=600),
+    "ship": timedelta(seconds=120),
     "analyze": timedelta(days=30),
     "learn": timedelta(seconds=120),
 }
@@ -65,6 +74,7 @@ TASK_BOUND = frozenset(
         "task.completed",
         "task.failed",
         "site.crawled",
+        "session.recorded",
         "finding.proposed",
         "finding.verified",
         "finding.rejected",
@@ -77,6 +87,8 @@ TASK_BOUND = frozenset(
         "experiment.published",
         "results.update",
         "experiment.concluded",
+        "comparison.recorded",
+        "change.shipped",
         "learning.saved",
     }
 )
@@ -116,7 +128,8 @@ class Orchestrator:
         if env.type in TASK_BOUND and env.task_id != project.current_task_id:
             self._count(project, "ignored_stale")
             return out
-        if project.state in TERMINAL and env.type != "project.resumed":
+        reopens = env.type == "project.resumed" or (env.type == "approval.granted" and project.state == "REPORT_READY")
+        if project.state in TERMINAL and not reopens:
             self._count(project, "ignored_terminal")
             return out
         handler = getattr(self, "_on_" + env.type.replace(".", "_"), None)
@@ -170,6 +183,9 @@ class Orchestrator:
                 "purpose": p.get("purpose", "experiment"),
                 "goal": p.get("goal"),
                 "simulation": p.get("simulation"),
+                "visitors": p.get("visitors", 0),
+                "visitor_goal": p.get("visitor_goal"),
+                "sessions": [],
                 "results": None,
                 "snapshot_id": None,
                 "findings": {},
@@ -336,6 +352,41 @@ class Orchestrator:
         message_ids: list[str],
         out: list[Envelope],
     ) -> None:
+        if task.kind == "ship" and project.state == "SHIPPING":
+            # The test result stands; only applying it to the demo store failed. Save the lesson anyway.
+            out.append(
+                self._decision(
+                    project, task.id, "Could not apply the change to the demo store", f"{kind}: {detail}", message_ids
+                )
+            )
+            self._dispatch(s, project, "COMPLETED", "learn", [self._lesson_ref(project)], out)
+            return
+        if task.kind == "compare" and project.state == "COMPARING":
+            # Nothing was applied; the report stands and the change can be approved again. No retry here:
+            # each attempt pays for every AI visitor again.
+            project.current_task_id = None
+            self._state(project, "REPORT_READY")
+            out.append(
+                self._decision(
+                    project, task.id, "The AI comparison stopped; nothing was changed", f"{kind}: {detail}", message_ids
+                )
+            )
+            return
+        if task.kind == "visit" and project.state == "VISITING":
+            # Simulated visitors are an extra, not a requirement: audit without them (or with the sessions
+            # already recorded) instead of failing. No retry: it would pay for every visitor again.
+            out.append(
+                self._decision(
+                    project,
+                    task.id,
+                    "Simulated visitors stopped; auditing without them",
+                    f"{kind}: {detail}",
+                    message_ids,
+                    False,
+                )
+            )
+            self._dispatch(s, project, "AUDITING", "audit", [project.data["snapshot_id"]], out)
+            return
         if retryable and task.attempt < MAX_ATTEMPTS:
             out.append(
                 self._decision(
@@ -357,6 +408,20 @@ class Orchestrator:
                 agent=task.agent,
                 attempt=task.attempt + 1,
             )
+        elif project.data.get("purpose") == "analysis" and task.kind in ("build", "qa"):
+            # The findings, score and test ideas are done and verified; only the preview is missing.
+            # An analysis still ends with its report, saying so, instead of failing as a whole.
+            project.current_task_id = None
+            self._state(project, "REPORT_READY")
+            out.append(
+                self._decision(
+                    project,
+                    project.id,
+                    "Report ready without a clean preview",
+                    f"The {'Builder' if task.kind == 'build' else 'QA Guard'} could not finish ({kind}): {detail}",
+                    message_ids,
+                )
+            )
         else:
             why = "no attempts left" if retryable else "not retryable"
             self._fail(project, f"{task.kind} failed ({kind}, {why}): {detail}", out)
@@ -366,6 +431,8 @@ class Orchestrator:
         d = project.data
         if state in ("CREATED", "SCANNING"):
             self._dispatch(s, project, "SCANNING", "scan", [], out)
+        elif state == "VISITING":
+            self._dispatch(s, project, "VISITING", "visit", [d["snapshot_id"]], out)
         elif state in ("AUDITING", "VALIDATING_FINDINGS"):
             pending = (
                 [f for f, v in d["findings"].items() if v["status"] == "rejected"] if d["audit_round"] == 2 else []
@@ -383,8 +450,26 @@ class Orchestrator:
             self._dispatch(s, project, "APPROVED", "publish", self._current_variants(project), out)
         elif state in ("PUBLISHED", "EXPERIMENT_RUNNING", "ANALYZING"):
             self._dispatch(s, project, state, "analyze", [d["experiment_id"]], out)
+        elif state == "COMPARING":
+            self._dispatch(s, project, "COMPARING", "compare", [d["comparison_variant"]], out)
+        elif state == "SHIPPING":
+            self._dispatch(s, project, "SHIPPING", "ship", [d["comparison_variant"]], out)
         elif state == "COMPLETED":
-            self._dispatch(s, project, "COMPLETED", "learn", [d["experiment_id"]], out)
+            self._dispatch(s, project, "COMPLETED", "learn", [self._lesson_ref(project)], out)
+
+    def _after_scan(self, s: Session, project: Project, out: list[Envelope]) -> None:
+        """Simulated visitors walk the site first, when asked for and running; then the audit."""
+        d = project.data
+        if d.get("visitors", 0) > 0 and "visitor" in self.available:
+            self._dispatch(s, project, "VISITING", "visit", [d["snapshot_id"]], out)
+            return
+        if d.get("visitors", 0) > 0:
+            out.append(
+                self._decision(
+                    project, project.id, "Simulated visitors skipped", "The visitor agent is not running.", [], False
+                )
+            )
+        self._dispatch(s, project, "AUDITING", "audit", [d["snapshot_id"]], out)
 
     def _current_variants(self, project: Project) -> list[str]:
         d = project.data
@@ -474,6 +559,8 @@ class Orchestrator:
                     s, project, task, "invalid_output", "scan finished without site.crawled", True, [env.id], out
                 )
                 return
+            self._after_scan(s, project, out)
+        elif kind == "visit" and state == "VISITING":
             self._dispatch(s, project, "AUDITING", "audit", [d["snapshot_id"]], out)
         elif kind == "audit" and state == "AUDITING":
             if not d["findings"]:
@@ -542,6 +629,19 @@ class Orchestrator:
                     )
                 )
                 self._dispatch(s, project, "BUILDING", "build", [d["chosen"]], out)
+            elif d.get("purpose") == "analysis":
+                self._finish_current(s, project, "completed")
+                project.current_task_id = None
+                self._state(project, "REPORT_READY")
+                out.append(
+                    self._decision(
+                        project,
+                        project.id,
+                        "Report ready without a clean preview",
+                        f"QA Guard rejected the preview {MAX_REVISIONS + 1} times; the last attempt is shown.",
+                        [env.id],
+                    )
+                )
             else:
                 self._next_hypothesis(s, project, out, f"QA rejected it {MAX_REVISIONS + 1} times.")
         elif kind == "publish" and state == "APPROVED":
@@ -573,6 +673,44 @@ class Orchestrator:
                 )
                 return
             self._dispatch(s, project, "COMPLETED", "learn", [d["experiment_id"]], out)
+        elif kind == "compare" and state == "COMPARING":
+            comparison = d.get("comparison")
+            if not comparison:
+                self._retry_or_fail(
+                    s,
+                    project,
+                    task,
+                    "invalid_output",
+                    "compare finished without comparison.recorded",
+                    True,
+                    [env.id],
+                    out,
+                )
+                return
+            if comparison["outcome"] == "better":
+                out.append(
+                    self._decision(
+                        project,
+                        comparison["comparison_id"],
+                        "Apply the change to the demo store",
+                        f"It helped the AI visitors: {comparison['reason']}",
+                        [env.id],
+                    )
+                )
+                self._dispatch(s, project, "SHIPPING", "ship", [comparison["variant_id"]], out)
+                return
+            out.append(
+                self._decision(
+                    project,
+                    comparison["comparison_id"],
+                    "Nothing applied",
+                    f"The change did not help the AI visitors: {comparison['reason']}",
+                    [env.id],
+                )
+            )
+            self._dispatch(s, project, "COMPLETED", "learn", [comparison["comparison_id"]], out)
+        elif kind == "ship" and state == "SHIPPING":
+            self._dispatch(s, project, "COMPLETED", "learn", [self._lesson_ref(project)], out)
         elif kind == "learn" and state == "COMPLETED":
             project.current_task_id = None
             self._state(project, "LEARNING_SAVED")
@@ -586,6 +724,10 @@ class Orchestrator:
         p = env.payload
         task.error = p["detail"]
         self._retry_or_fail(s, project, task, p["error_kind"], p["detail"], p["retryable"], [env.id], out)
+
+    def _on_session_recorded(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        if project.state == "VISITING" and env.payload["session_id"] not in project.data["sessions"]:
+            project.data["sessions"].append(env.payload["session_id"])
 
     def _on_site_crawled(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
         if project.state == "SCANNING":
@@ -726,6 +868,9 @@ class Orchestrator:
             project.data["variants"][env.payload["variant_id"]].update(status="failed", reasons=env.payload["reasons"])
 
     def _on_approval_granted(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        if project.state == "REPORT_READY":
+            self._approve_demo_test(s, project, env, out)
+            return
         if project.state != "AWAITING_APPROVAL":
             return
         if set(env.payload["variant_ids"]) != set(self._current_variants(project)):
@@ -745,6 +890,60 @@ class Orchestrator:
             self._decision(project, project.id, "Approved", f"Approved by {env.payload['decided_by']}.", [env.id])
         )
         self._dispatch(s, project, "APPROVED", "publish", self._current_variants(project), out)
+
+    def _lesson_ref(self, project: Project) -> str:
+        d = project.data
+        return d.get("experiment_id") or (d.get("comparison") or {}).get("comparison_id") or project.id
+
+    def _approve_demo_test(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        """An analysis of the demo store whose preview passed QA: AI visitors compare the original page
+        with the changed one, and the change is applied to the demo store if it helped. (The API allows
+        this for the demo store only.)"""
+        d = project.data
+        current = self._current_variants(project)
+        passed = [v for v in current if d["variants"][v]["status"] == "passed"]
+        if (
+            d.get("purpose") != "analysis"
+            or d.get("comparison")
+            or not passed
+            or set(env.payload["variant_ids"]) != set(passed)
+        ):
+            out.append(
+                self._decision(
+                    project,
+                    project.id,
+                    "Approval refused",
+                    "Only a previewed change that passed QA, on an analysis not tested yet, can be approved.",
+                    [env.id],
+                    False,
+                )
+            )
+            return
+        d["comparison_variant"] = passed[0]
+        out.append(
+            self._decision(
+                project,
+                project.id,
+                "Approved for an AI comparison",
+                f"Approved by {env.payload['decided_by']}. AI visitors try the same tasks on the original page and on "
+                "the page with the change; if it helps them, it is applied to the demo store.",
+                [env.id],
+            )
+        )
+        self._dispatch(s, project, "COMPARING", "compare", [passed[0]], out)
+
+    def _on_comparison_recorded(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        if project.state == "COMPARING":
+            project.data["comparison"] = dict(env.payload)
+
+    def _on_change_shipped(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
+        if project.state == "SHIPPING":
+            project.data["shipped"] = {
+                "variant_id": env.payload["variant_id"],
+                "change_id": env.payload["change_id"],
+                "path": env.payload["path"],
+                "at": now().isoformat(),
+            }
 
     def _on_approval_denied(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
         if project.state == "AWAITING_APPROVAL":

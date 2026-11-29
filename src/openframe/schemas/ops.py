@@ -48,6 +48,11 @@ ALLOWED_STYLE_PROPS = (
     "border-radius",
     "box-shadow",
     "max-width",
+    "display",
+    "width",
+    "min-width",
+    "min-height",
+    "gap",
 )
 ALLOWED_TAGS = ("span", "p", "strong", "em", "small", "b", "i", "a", "button", "div", "li", "h2", "h3", "h4")
 
@@ -60,6 +65,18 @@ SAFE_CSS = r"^(?!.*!)(?:[#a-zA-Z0-9.,%\s-]|(?:rgba?|hsla?)\([0-9.,%\s]+\))+$"
 _SAFE_HREF = re.compile(SAFE_HREF)
 _SAFE_CLASS = re.compile(SAFE_CLASS)
 _SAFE_CSS = re.compile(SAFE_CSS)
+
+#: Layout properties take only these values (on top of SAFE_CSS). display never allows anything that
+#: could lift an element out of the flow; position and z-index stay off the list entirely.
+LENGTH = r"^(auto|0|\d+(\.\d+)?(px|%|rem|em|vw|vh))$"
+STYLE_VALUES: dict[str, str] = {
+    "display": r"^(block|inline-block|flex|inline-flex|none)$",
+    "width": LENGTH,
+    "min-width": LENGTH,
+    "min-height": LENGTH,
+    "gap": LENGTH,
+}
+_STYLE_VALUES = {k: re.compile(v) for k, v in STYLE_VALUES.items()}
 _CONTROL_CHARS = re.compile(r"[\u0000-\u001f]")
 
 AttrName = Literal["href", "title", "aria-label", "alt", "class"]
@@ -91,6 +108,11 @@ StyleProp = Literal[
     "border-radius",
     "box-shadow",
     "max-width",
+    "display",
+    "width",
+    "min-width",
+    "min-height",
+    "gap",
 ]
 Tag = Literal["span", "p", "strong", "em", "small", "b", "i", "a", "button", "div", "li", "h2", "h3", "h4"]
 Position = Literal["beforebegin", "afterbegin", "beforeend", "afterend"]
@@ -117,6 +139,9 @@ def _check_styles(styles: dict[str, str]) -> dict[str, str]:
     for prop, value in styles.items():
         if len(value) > 100 or _SAFE_CSS.fullmatch(value) is None:
             raise ValueError(f"unsafe CSS value for {prop}")
+        rule = _STYLE_VALUES.get(prop)
+        if rule is not None and rule.fullmatch(value.strip()) is None:
+            raise ValueError(f"{prop} does not allow the value {value!r}")
     return styles
 
 
@@ -259,4 +284,5 @@ def snippet_rules() -> dict[str, object]:
         "safeHref": SAFE_HREF,
         "safeClass": SAFE_CLASS,
         "safeCss": SAFE_CSS,
+        "styleValues": STYLE_VALUES,
     }

@@ -1,5 +1,5 @@
 /*!
- * OpenFrame snippet v0.3.0
+ * OpenFrame snippet v0.4.0
  *
  * Install:  <script async src="https://YOUR-OPENFRAME-HOST/of.js" data-site="YOUR_SITE_ID"></script>
  *
@@ -13,6 +13,10 @@
  *  4. Only validated operations are applied, each with an undo record.
  *  5. The config is refreshed in the background when it expires. An experiment that is no longer
  *     live is undone on the open page.
+ *  6. Applied changes (approved changes that are now part of the site) are applied for every
+ *     visitor on their pages, also where experiments are off (openframeDisabled), so OpenFrame's own
+ *     agents see the site as visitors do. Removed ones are undone. window.openframeApplied turns true
+ *     once this page's applied changes are in place (or none could be loaded).
  *
  * The server decides which events count: every event carries the config version it was applied
  * under, and the server keeps it only if that version was live.
@@ -24,7 +28,8 @@
  *                            changes, for at most 300 ms. Off by default until measured.
  * Preview a variant without recording data: ?of_force=<experimentId>:<variantId>
  * Turn tracking off (e.g. before consent): window.openframeConsent = false
- * Turn OpenFrame off entirely on a page (no variants, no events): window.openframeDisabled = true
+ * Turn experiments and events off on a page: window.openframeDisabled = true (applied changes stay:
+ * they are part of the site)
  */
 (function () {
   "use strict";
@@ -32,7 +37,7 @@
   var site = script && script.getAttribute("data-site");
 
   // Generated from openframe/schemas/ops.py. Checked by tests/unit/test_snippet_sync.py.
-  var RULES = /*rules:start*/{"attrs":["href","title","aria-label","alt","class"],"styleProps":["color","background-color","font-size","font-weight","font-style","line-height","letter-spacing","text-align","text-decoration","text-transform","padding","padding-top","padding-right","padding-bottom","padding-left","margin","margin-top","margin-right","margin-bottom","margin-left","border","border-color","border-width","border-style","border-radius","box-shadow","max-width"],"tags":["span","p","strong","em","small","b","i","a","button","div","li","h2","h3","h4"],"safeHref":"^(\\/(?!\\/)|#|\\?|https:\\/\\/)[^\\s\\u0000-\\u001f]*$","safeClass":"^[a-zA-Z0-9_ -]{0,200}$","safeCss":"^(?!.*!)(?:[#a-zA-Z0-9.,%\\s-]|(?:rgba?|hsla?)\\([0-9.,%\\s]+\\))+$"}/*rules:end*/;
+  var RULES = /*rules:start*/{"attrs":["href","title","aria-label","alt","class"],"styleProps":["color","background-color","font-size","font-weight","font-style","line-height","letter-spacing","text-align","text-decoration","text-transform","padding","padding-top","padding-right","padding-bottom","padding-left","margin","margin-top","margin-right","margin-bottom","margin-left","border","border-color","border-width","border-style","border-radius","box-shadow","max-width","display","width","min-width","min-height","gap"],"tags":["span","p","strong","em","small","b","i","a","button","div","li","h2","h3","h4"],"safeHref":"^(\\/(?!\\/)|#|\\?|https:\\/\\/)[^\\s\\u0000-\\u001f]*$","safeClass":"^[a-zA-Z0-9_ -]{0,200}$","safeCss":"^(?!.*!)(?:[#a-zA-Z0-9.,%\\s-]|(?:rgba?|hsla?)\\([0-9.,%\\s]+\\))+$","styleValues":{"display":"^(block|inline-block|flex|inline-flex|none)$","width":"^(auto|0|\\d+(\\.\\d+)?(px|%|rem|em|vw|vh))$","min-width":"^(auto|0|\\d+(\\.\\d+)?(px|%|rem|em|vw|vh))$","min-height":"^(auto|0|\\d+(\\.\\d+)?(px|%|rem|em|vw|vh))$","gap":"^(auto|0|\\d+(\\.\\d+)?(px|%|rem|em|vw|vh))$"}}/*rules:end*/;
 
   // There is no script tag when the QA Guard injects this file for a preview.
   function attr(name) { return script ? script.getAttribute(name) : null; }
@@ -71,7 +76,14 @@
   }
   function stylesOk(styles) {
     var n = 0;
-    for (var p in styles) { n++; if (!has(RULES.styleProps, p) || !SAFE_CSS.test(String(styles[p]))) return false; }
+    for (var p in styles) {
+      n++;
+      var value = String(styles[p]);
+      if (!has(RULES.styleProps, p) || !SAFE_CSS.test(value)) return false;
+      // Layout properties take only specific values (e.g. display: block/flex/none, plain lengths).
+      var only = RULES.styleValues && RULES.styleValues[p];
+      if (only && !new RegExp(only).test(value.trim())) return false;
+    }
     return n > 0;
   }
   function opAllowed(op) {
@@ -174,9 +186,80 @@
       });
       preview.done = true;
     };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", runPreview);
-    else runPreview();
+    // A preview shows the change on top of the site as it is live: wait for the page's own snippet
+    // to put the applied changes in place first (at most 4 s).
+    var startPreview = function () {
+      if (!document.querySelector('script[data-site][src*="of.js"]') || window.openframeApplied) return runPreview();
+      var waited = 0;
+      var timer = setInterval(function () {
+        waited += 50;
+        if (window.openframeApplied || waited >= 4000) { clearInterval(timer); runPreview(); }
+      }, 50);
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startPreview);
+    else startPreview();
     return;
+  }
+
+  // ---- applied changes: part of the site, for every visitor ------------------------------------------
+  // They come with the same config as experiments, and the same cache: a valid cached config means no
+  // network call. Where experiments are off (openframeDisabled), this part fetches the config itself.
+  var syncApplied = null; // set below; called with each config the experiment code fetches
+  if (site && !window.openframeAppliedStarted) {
+    window.openframeAppliedStarted = true;
+    runApplied();
+  }
+  function runApplied() {
+    var origin = new URL(script.src, location.href).origin;
+    var active = {}; // change id -> undo records
+    var finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      window.openframeApplied = true;
+    }
+    function ready(fn) {
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", fn);
+      else fn();
+    }
+    function sync(list) {
+      var path = location.pathname;
+      var keep = {};
+      (list || []).forEach(function (c) {
+        if (!c || !c.id || !(c.pages || []).some(function (p) { return pathMatches(p, path); })) return;
+        keep[c.id] = true;
+        if (active[c.id]) return;
+        var undo = [];
+        (c.ops || []).forEach(function (op, i) {
+          if (!opAllowed(op)) return;
+          try { applyOp(op, "applied-" + c.id + "-" + i, undo); } catch (e) { /* the page stays as it is */ }
+        });
+        active[c.id] = undo;
+      });
+      Object.keys(active).forEach(function (id) {
+        if (keep[id]) return;
+        var undo = active[id];
+        for (var i = undo.length - 1; i >= 0; i--) { try { undo[i](); } catch (e) { /* ignore */ } }
+        delete active[id];
+      });
+    }
+    syncApplied = function (cfg) {
+      ready(function () { try { sync((cfg && cfg.applied) || []); } catch (e) { /* ignore */ } finish(); });
+    };
+    setTimeout(finish, 4000);
+    var cached = null;
+    try { cached = JSON.parse(localStorage.getItem("of_cfg:" + site) || "null"); } catch (e) { cached = null; }
+    var age = cached && cached.cfg ? Date.now() - cached.at : Infinity;
+    if (cached && cached.cfg) syncApplied(cached.cfg); // the last known list first, without waiting
+    if (age >= 0 && age < CACHE_TTL_MS) return; // fresh: no network call
+    if (!window.OpenFrame && window.openframeDisabled !== true) return; // the experiment code fetches it
+    try {
+      fetch(origin + "/v1/config?site=" + encodeURIComponent(site), { credentials: "omit", cache: "no-store" })
+        .then(function (r) { if (!r.ok) throw new Error("config " + r.status); return r.json(); })
+        .then(syncApplied, function () { ready(finish); });
+    } catch (e) {
+      finish();
+    }
   }
 
   // OpenFrame's own crawler sets openframeDisabled, so audits always see the original page and
@@ -519,6 +602,7 @@
       .then(function (r) { clearTimeout(timer); if (!r.ok) throw new Error("config " + r.status); return r.json(); })
       .then(function (cfg) {
         writeStore(localStorage, CACHE_KEY, JSON.stringify({ at: Date.now(), cfg: cfg }));
+        if (syncApplied) syncApplied(cfg); // applied changes apply whether or not the deadline was met
         return cfg;
       }, function (err) { clearTimeout(timer); throw err; });
   }
@@ -552,7 +636,7 @@
   }
 
   window.OpenFrame = {
-    version: "0.3.0",
+    version: "0.4.0",
     preview: previewMode,
     assignments: function () {
       return running.map(function (e) { return { experiment: e.exp.id, variant: e.variant.id, epoch: e.ep, probability: e.p }; });
@@ -576,6 +660,7 @@
     }), function () {
       unhide();
       debug.decision = "config unavailable; original page";
+      window.openframeApplied = true; // nothing more will arrive on this page view
     });
   })();
 })();

@@ -13,7 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 import anthropic
@@ -50,6 +50,11 @@ class ScreenshotEvidenceOut(_Out):
     height: float
 
 
+class SessionEvidenceOut(_Out):
+    session_id: str
+    step: int
+
+
 class MetricEvidenceOut(_Out):
     name: str
     value: float
@@ -66,6 +71,7 @@ class FindingOut(_Out):
     dom_evidence: list[DomEvidenceOut]
     screenshot_evidence: list[ScreenshotEvidenceOut]
     metric_evidence: list[MetricEvidenceOut]
+    session_evidence: list[SessionEvidenceOut]
     predicted_metric: str
     predicted_direction: Literal["up", "down"]
 
@@ -87,6 +93,10 @@ def parse_findings(text: str) -> list[FindingOut]:
         raise AuditorError("invalid_output", "the output had no findings list", retryable=True)
     out: list[FindingOut] = []
     for i, item in enumerate(items):
+        if isinstance(item, dict):
+            # An empty evidence list left out is still an empty list (e.g. no visitor sessions to cite).
+            for key in ("dom_evidence", "screenshot_evidence", "metric_evidence", "session_evidence"):
+                item.setdefault(key, [])
         try:
             out.append(FindingOut.model_validate(item))
         except ValidationError as exc:
@@ -105,6 +115,7 @@ def to_finding(out: FindingOut, page_url: str) -> dict:
         for e in out.screenshot_evidence
     ]
     evidence += [{"type": "metric", **e.model_dump()} for e in out.metric_evidence]
+    evidence += [{"type": "session", **e.model_dump()} for e in out.session_evidence]
     return {
         "id": out.id,
         "category": out.category,
@@ -126,6 +137,8 @@ class AuditInput:
     elements: dict[str, list[dict]]
     text: str
     screenshots: dict[str, bytes]  # viewport -> PNG
+    #: Simulated visitors' journeys (AI walkthroughs): [{session_id, persona, device, task, outcome, steps}]
+    sessions: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -164,6 +177,9 @@ Every finding is checked by code before anyone sees it. A finding is rejected if
   "seems", "confusing" or "frustrating" belong in inference, not observation.
 - inference: your reasoning about why the fact matters for conversion.
 - heuristic: one of {", ".join(sorted(HEURISTIC_STRENGTH))}.
+- session_evidence: when simulated visitors were run, cite the session_id and step number where a visitor
+  struggled, got lost or gave up. Their behavior is an AI walkthrough, not real people: describe it as "a
+  simulated visitor ..." and never as real users. Only cite sessions and steps that appear in the journeys.
 - Give each finding at least two kinds of evidence where the page allows it.
 - predicted_metric and predicted_direction: what an A/B test of the proposed change should move.
 - Use ids f_1, f_2, ... Report at most {MAX_FINDINGS} findings, strongest first. Fewer good findings beat many weak ones.
@@ -192,6 +208,11 @@ def _audit_context(audit: AuditInput) -> list[BetaContentBlockParam]:
                 f"Measured metrics (by code):\n{json.dumps(audit.metrics, indent=1)}\n\n"
                 f"Element inventory (selectors, boxes, colors, contrast) by viewport:\n{json.dumps(audit.elements)}\n\n"
                 f"<page_content>\n{audit.text[:6000]}\n</page_content>"
+                + (
+                    f"\n\nSimulated visitors' journeys (AI walkthrough, not real people):\n{json.dumps(audit.sessions)}"
+                    if audit.sessions
+                    else ""
+                )
             ),
         }
     )

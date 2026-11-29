@@ -42,6 +42,7 @@ INBOX_ACTORS = frozenset(
     {
         "orchestrator",
         "validator",
+        "visitor",
         "scout",
         "auditor",
         "strategist",

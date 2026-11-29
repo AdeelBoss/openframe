@@ -14,6 +14,7 @@ import asyncio
 import json
 import struct
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -100,6 +101,13 @@ class ViewportPreview:
     new_errors: list[str]
 
 
+#: True once the page's OpenFrame snippet has put the site's applied changes in place (or there is no
+#: snippet on the page). Pages are measured as visitors see them, applied changes included.
+APPLIED_READY_JS = (
+    "() => !document.querySelector('script[data-site][src*=\"of.js\"]') || window.openframeApplied === true"
+)
+
+
 @dataclass
 class PreviewResult:
     url: str
@@ -119,6 +127,74 @@ class CrawlError(Exception):
 def png_size(png: bytes) -> tuple[int, int]:
     width, height = struct.unpack(">II", png[16:24])
     return width, height
+
+
+#: Decides about one URL before it is fetched: None to allow it, or the reason to refuse it.
+Gate = Callable[[str, str, bool], str | None]  # (url, method, is_navigation)
+
+
+def route_handler(
+    policy: UrlPolicy,
+    limits: CrawlLimits,
+    blocked: list[BlockedRequest],
+    count: list[int],
+    gate: Gate | None = None,
+) -> Callable[[Route], Awaitable[None]]:
+    """Fetches every request the page makes on its behalf: the URL policy and the optional gate run
+    before the request and before every redirect hop; responses are size-limited. Shared by the
+    crawler and by simulated visitors (whose gate allows only reading, on the same site)."""
+
+    async def refuse(route: Route, url: str, reason: str) -> None:
+        blocked.append(BlockedRequest(url, reason))
+        await route.abort("blockedbyclient")
+
+    async def handle(route: Route) -> None:
+        request = route.request
+        request_url = request.url
+        count[0] += 1
+        if count[0] > limits.max_requests:
+            await refuse(route, request_url, "request limit reached")
+            return
+        if gate is not None:
+            reason = gate(request_url, request.method, request.is_navigation_request())
+            if reason:
+                await refuse(route, request_url, reason)
+                return
+        try:
+            await policy.check(request_url)
+        except UrlBlocked as exc:
+            await refuse(route, request_url, exc.reason)
+            return
+        target = request_url
+        try:
+            for _ in range(MAX_REDIRECTS + 1):
+                response = await route.fetch(url=target, max_redirects=0, timeout=limits.request_timeout_ms)
+                location = response.headers.get("location")
+                if not (300 <= response.status < 400 and location):
+                    break
+                target = urljoin(target, location)
+                reason = gate(target, "GET", request.is_navigation_request()) if gate is not None else None
+                if reason:
+                    await refuse(route, target, f"redirect: {reason}")
+                    return
+                try:
+                    await policy.check(target)
+                except UrlBlocked as exc:
+                    await refuse(route, target, f"redirect: {exc.reason}")
+                    return
+            else:
+                await refuse(route, request_url, "too many redirects")
+                return
+            body = await response.body()
+        except Exception:  # noqa: BLE001 - any network failure is just a failed request for the page
+            await route.abort("failed")
+            return
+        if len(body) > limits.max_response_bytes:
+            await refuse(route, request_url, "response too large")
+            return
+        await route.fulfill(response=response, body=body)
+
+    return handle
 
 
 class Crawler:
@@ -249,49 +325,8 @@ class Crawler:
     ) -> dict:
         limits = self.limits
         blocked: list[BlockedRequest] = []
-        count = 0
-
-        async def handle(route: Route) -> None:
-            nonlocal count
-            request_url = route.request.url
-            count += 1
-            if count > limits.max_requests:
-                blocked.append(BlockedRequest(request_url, "request limit reached"))
-                await route.abort("blockedbyclient")
-                return
-            try:
-                await self.policy.check(request_url)
-            except UrlBlocked as exc:
-                blocked.append(BlockedRequest(request_url, exc.reason))
-                await route.abort("blockedbyclient")
-                return
-            target = request_url
-            try:
-                for _ in range(MAX_REDIRECTS + 1):
-                    response = await route.fetch(url=target, max_redirects=0, timeout=limits.request_timeout_ms)
-                    location = response.headers.get("location")
-                    if not (300 <= response.status < 400 and location):
-                        break
-                    target = urljoin(target, location)
-                    try:
-                        await self.policy.check(target)
-                    except UrlBlocked as exc:
-                        blocked.append(BlockedRequest(target, f"redirect: {exc.reason}"))
-                        await route.abort("blockedbyclient")
-                        return
-                else:
-                    blocked.append(BlockedRequest(request_url, "too many redirects"))
-                    await route.abort("blockedbyclient")
-                    return
-                body = await response.body()
-            except Exception:  # noqa: BLE001 - any network failure is just a failed request for the page
-                await route.abort("failed")
-                return
-            if len(body) > limits.max_response_bytes:
-                blocked.append(BlockedRequest(request_url, "response too large"))
-                await route.abort("blockedbyclient")
-                return
-            await route.fulfill(response=response, body=body)
+        count = [0]
+        handle = route_handler(self.policy, limits, blocked, count)
 
         context = await browser.new_context(
             **VIEWPORTS[viewport], device_scale_factor=1, service_workers="block", accept_downloads=False
@@ -310,12 +345,22 @@ class Crawler:
             page_errors: list[str] = []
             page.on("pageerror", lambda exc: page_errors.append(str(exc)[:300]))
             try:
-                response = await page.goto(url, wait_until="load", timeout=limits.navigation_timeout_ms)
+                # The document itself must arrive in time; slow images, ads and trackers only get a few
+                # more seconds (large sites such as github.com may never fire "load" within the limit).
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=limits.navigation_timeout_ms)
             except Exception as exc:  # noqa: BLE001 - surfaced as a typed crawl error
                 raise CrawlError("navigation", str(exc).splitlines()[0][:300]) from None
             try:
+                await page.wait_for_load_state("load", timeout=8000)
+            except Exception:  # noqa: BLE001, S110 - the page is usable without every resource
+                pass
+            try:
                 await page.wait_for_load_state("networkidle", timeout=3000)
             except Exception:  # noqa: BLE001, S110 - busy pages never go idle; the snapshot is still useful
+                pass
+            try:
+                await page.wait_for_function(APPLIED_READY_JS, timeout=4000)
+            except Exception:  # noqa: BLE001, S110 - the snippet is fail-open; so is the measurement
                 pass
             op_results: list[dict] = []
             if preview_ops is not None:
@@ -350,7 +395,7 @@ class Crawler:
                 "elements": data["elements"],
                 "screenshot": ScreenshotData(viewport, viewport, width, real_height, png),
                 "blocked": blocked,
-                "requests": count,
+                "requests": count[0],
                 "op_results": op_results,
                 "qa": qa,
                 "page_errors": page_errors,

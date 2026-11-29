@@ -51,6 +51,7 @@ services:
       OPENFRAME_ACCESS_CODES: ${OPENFRAME_ACCESS_CODES:-}
       OPENFRAME_ANALYSES_PER_HOUR: ${OPENFRAME_ANALYSES_PER_HOUR:-10}
       OPENFRAME_DAILY_BUDGET_USD: ${OPENFRAME_DAILY_BUDGET_USD:-1.00}
+      OPENFRAME_ANALYSIS_VISITORS: ${OPENFRAME_ANALYSIS_VISITORS:-3}
       OPENFRAME_CRAWL_ALLOW_HOSTS: demo:80
     ports: ["127.0.0.1:4000:4000"]
     volumes: [data:/data]
@@ -76,6 +77,9 @@ services:
       OPENFRAME_MODEL_STRATEGIST: ${OPENFRAME_MODEL_STRATEGIST:-}
       OPENFRAME_MODEL_BUILDER: ${OPENFRAME_MODEL_BUILDER:-}
       OPENFRAME_MODEL_REVIEWER: ${OPENFRAME_MODEL_REVIEWER:-}
+      OPENFRAME_MODEL_VISITOR: ${OPENFRAME_MODEL_VISITOR:-}
+      # AI visitors per version when an approved demo change is compared with the original (1-5).
+      OPENFRAME_COMPARE_VISITORS: ${OPENFRAME_COMPARE_VISITORS:-3}
       OPENFRAME_PROJECT_BUDGET_USD: ${OPENFRAME_PROJECT_BUDGET_USD:-0.50}
       OPENFRAME_ANALYST_INTERVAL_SECONDS: ${OPENFRAME_ANALYST_INTERVAL_SECONDS:-3600}
     volumes: [data:/data]
@@ -109,10 +113,16 @@ services:
 
   # The demo coffee store as a separate website (another origin, like a customer's), with the real
   # snippet tag. Visit http://localhost:4300; the Scout reaches it as http://demo/.
+  # Its files never change: approved changes reach it through the snippet, like on any site. It
+  # forwards only the snippet's own requests (/of.js, /v1/config, /v1/collect) to the API, so the
+  # snippet works from inside Docker too; the browser still can't reach the API itself.
   demo:
     image: nginx:1.27-alpine
-    volumes: [./docker/demo-site:/usr/share/nginx/html:ro]
-    networks: [crawl]
+    volumes:
+      - ./docker/demo-site:/usr/share/nginx/html:ro
+      - ./docker/demo-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [api]
+    networks: [default, crawl]
     ports: ["127.0.0.1:4300:80"]
 
 networks:

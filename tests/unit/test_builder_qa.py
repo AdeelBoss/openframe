@@ -1,3 +1,5 @@
+import pytest
+
 from openframe.agents.builder import OpOut, StyleOut, check_ops, to_op
 from openframe.agents.qa import qa_problems
 from openframe.browser.crawler import PreviewResult, ScreenshotData, ViewportPreview
@@ -146,3 +148,34 @@ def test_one_malformed_finding_does_not_sink_the_audit() -> None:
     }
     bad = {**good, "id": "f_2", "category": "navigation"}  # not an allowed category
     assert [f.id for f in parse_findings(json.dumps({"findings": [good, bad]}))] == ["f_1"]
+
+
+def test_the_builder_output_is_parsed_leniently_but_checked() -> None:
+    import json
+
+    from openframe.agents.builder import parse_variant, split_ops
+
+    raw = {
+        "summary": "Make one button the main one",
+        "rationale": "Fewer choices",
+        "ops": [
+            {"op": "setText", "selector": "#a", "text": "Shop"},  # unused fields left out: still fine
+            {"op": "explode", "selector": "#a"},  # not an operation: dropped
+            {"op": "hide", "selector": "#missing"},  # valid, but not on the page: dropped later
+        ],
+    }
+    out = parse_variant(json.dumps(raw))
+    assert [o["op"] for o in out.ops] == ["setText", "hide"] and out.summary == "Make one button the main one"
+    good, problems = split_ops(out.ops, '<a id="a">Buy</a>')
+    assert good == [{"op": "setText", "selector": "#a", "text": "Shop"}]
+    assert problems == ['op 1: selector "#missing" is not on the page']
+
+
+@pytest.mark.parametrize("text", ["not json", '{"ops": "x"}', '{"ops": [{"op": "explode"}]}'])
+def test_a_builder_output_without_any_usable_change_is_retried(text: str) -> None:
+    from openframe.agents.builder import parse_variant
+    from openframe.agents.runtime import AgentError
+
+    with pytest.raises(AgentError) as err:
+        parse_variant(text)
+    assert err.value.kind == "invalid_output" and err.value.retryable

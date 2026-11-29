@@ -9,6 +9,7 @@ must exist on the captured page. A revision gets QA Guard's reasons for rejectin
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -32,7 +33,8 @@ from openframe.schemas.events import Envelope
 from openframe.schemas.ops import ALLOWED_ATTRS, ALLOWED_STYLE_PROPS, ALLOWED_TAGS, DomOp
 
 MAX_OPS = 8
-_ops = TypeAdapter(list[DomOp])
+_op = TypeAdapter(DomOp)
+log = logging.getLogger("openframe.builder")
 
 
 @dataclass
@@ -51,6 +53,8 @@ class BuildInput:
 class BuildOutput:
     ops: list[dict]
     rationale: str
+    #: One plain sentence for the site owner, e.g. "Stack the three buttons full-width on mobile".
+    summary: str = ""
 
 
 class BuilderModel(Protocol):
@@ -79,6 +83,7 @@ class OpOut(_Out):
 
 
 class VariantOut(_Out):
+    summary: str
     rationale: str
     ops: list[OpOut]
 
@@ -115,9 +120,16 @@ Operations (at most {MAX_OPS}):
   relative (/path, #id, ?q) or https.
 - setStyle: change styles (styles: list of prop/value). Allowed properties: {", ".join(ALLOWED_STYLE_PROPS)}.
   Plain values only: colors, lengths, keywords; no url(), no var(), no !important.
+  display takes only block, inline-block, flex, inline-flex or none; width, min-width, min-height and gap take
+  only plain lengths (px, %, rem, em, vw, vh) or auto.
 - hide: hide an element.
 - createElement: add a new element next to selector (position, tag, text, attrs, styles). Allowed tags: {", ".join(ALLOWED_TAGS)}.
 Fill every field of every op; use "" or [] for fields the op doesn't use, and "afterend" for an unused position.
+
+Also write:
+- summary: one short, plain sentence for the site owner describing the visible change (at most 140 characters,
+  no CSS, no selectors), e.g. "Stack the three buttons full-width on mobile and make 'Shop beans' the main one."
+- rationale: your technical reasoning, briefly.
 
 Rules:
 - Use selectors exactly as they appear in the element inventory. Each must exist on the page.
@@ -175,31 +187,85 @@ class ClaudeBuilder:
             raise AgentError("refused", "the model declined", retryable=False)
         if response.stop_reason == "max_tokens":
             raise AgentError("invalid_output", "cut off at max_tokens", retryable=True)
+        return parse_variant("".join(b.text for b in response.content if b.type == "text"))
+
+
+OP_DEFAULTS: dict = {
+    "selector": "",
+    "text": "",
+    "attr_name": "",
+    "attr_value": "",
+    "styles": [],
+    "position": "afterend",
+    "tag": "",
+    "attrs": [],
+}
+
+
+def parse_variant(text: str) -> BuildOutput:
+    """Parses the model's variant leniently. A gateway may not enforce the output schema, so fields an op
+    doesn't use may be missing (they get their empty default) and one malformed op is dropped instead of
+    failing the whole variant. Every op that survives is still checked by ``split_ops`` and by QA."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise AgentError("invalid_output", "the Builder's output was not JSON", retryable=True) from None
+    if not isinstance(data, dict) or not isinstance(data.get("ops"), list):
+        raise AgentError("invalid_output", "the Builder's output had no list of changes", retryable=True)
+    ops: list[dict] = []
+    errors: list[str] = []
+    for i, raw in enumerate(data["ops"]):
+        if not isinstance(raw, dict):
+            errors.append(f"op {i}: not an object")
+            continue
+        item = {**OP_DEFAULTS, **{k: v for k, v in raw.items() if k in OpOut.model_fields}}
         try:
-            out = VariantOut.model_validate_json("".join(b.text for b in response.content if b.type == "text"))
+            ops.append(to_op(OpOut.model_validate(item)))
         except ValidationError as exc:
-            raise AgentError("invalid_output", f"{exc.error_count()} schema errors", retryable=True) from exc
-        return BuildOutput(ops=[to_op(o) for o in out.ops[:MAX_OPS]], rationale=out.rationale[:2000])
+            first = exc.errors()[0]
+            errors.append(f"op {i} {'.'.join(str(x) for x in first['loc'])}: {first['msg']}")
+    if errors:
+        log.warning("builder: dropped %d malformed change(s): %s", len(errors), "; ".join(errors)[:500])
+    if not ops:
+        why = f" ({'; '.join(errors)[:300]})" if errors else ""
+        raise AgentError("invalid_output", f"the Builder proposed no usable change{why}", retryable=True)
+    return BuildOutput(
+        ops=ops[:MAX_OPS],
+        rationale=str(data.get("rationale") or "")[:2000],
+        summary=str(data.get("summary") or "").strip()[:200],
+    )
+
+
+def first_sentence(text: str, limit: int = 160) -> str:
+    sentence = text.strip().split(". ")[0].rstrip(".")
+    return sentence if len(sentence) <= limit else sentence[: limit - 1] + "…"
 
 
 def check_ops(ops: list[dict], html: str) -> list[str]:
     """Problems that stop a variant before QA: unsafe ops, or selectors not on the page."""
-    if not ops:
-        return ["the variant changes nothing"]
-    try:
-        _ops.validate_python(ops)
-    except ValidationError as exc:
-        return [f"op {e['loc'][0] if e['loc'] else '?'}: {e['msg']}" for e in exc.errors()][:10]
+    return split_ops(ops, html)[1] if ops else ["the variant changes nothing"]
+
+
+def split_ops(ops: list[dict], html: str) -> tuple[list[dict], list[str]]:
+    """Keeps the ops that are safe and whose selector is on the page; describes the others."""
     tree = LexborHTMLParser(html)
-    problems = []
+    good: list[dict] = []
+    problems: list[str] = []
     for i, op in enumerate(ops):
+        try:
+            _op.validate_python(op)
+        except ValidationError as exc:
+            problems += [f"op {i}: {e['msg']}" for e in exc.errors()][:3]
+            continue
         try:
             found = len(tree.css(op["selector"]))
         except Exception:  # noqa: BLE001 - an invalid selector is a problem to report
             found = -1
         if found <= 0:
             problems.append(f'op {i}: selector "{op["selector"]}" is not on the page')
-    return problems
+            continue
+        good.append(op)
+    return good, problems
 
 
 @dataclass
@@ -247,9 +313,15 @@ class BuilderAgent:
             )
             html, revision = snap.html, d["revision"]
         out = await self.model.build(data)
-        problems = check_ops(out.ops, html)
+        ops, problems = split_ops(out.ops, html)
+        if not ops:
+            raise AgentError(
+                "invalid_output", ("; ".join(problems) or "the variant changes nothing")[:2000], retryable=True
+            )
         if problems:
-            raise AgentError("invalid_output", "; ".join(problems)[:2000], retryable=True)
+            # Keep the usable changes; QA Guard still previews and checks the result.
+            log.warning("builder: dropped %d unusable change(s): %s", len(problems), "; ".join(problems)[:500])
+            out = BuildOutput(ops=ops, rationale=out.rationale, summary=out.summary)
         variant_id = f"var_{secrets.token_hex(4)}"
         with self.sessions.begin() as s:
             s.add(
@@ -261,6 +333,7 @@ class BuilderAgent:
                     revision=revision,
                     ops=out.ops,
                     rationale=out.rationale,
+                    summary=out.summary or first_sentence(out.rationale),
                     status="built",
                     qa_checks=[],
                     qa_reasons=[],

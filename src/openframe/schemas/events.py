@@ -36,9 +36,23 @@ Actor = Literal[
     "analyst",
     "librarian",
     "dashboard",
+    "visitor",  # simulated visitors (an AI usability walkthrough)
 ]
 
-TaskKind = Literal["scan", "audit", "answer", "strategize", "build", "qa", "publish", "analyze", "learn"]
+TaskKind = Literal[
+    "scan",
+    "visit",
+    "audit",
+    "answer",
+    "strategize",
+    "build",
+    "qa",
+    "publish",
+    "analyze",
+    "compare",
+    "ship",
+    "learn",
+]
 
 #: Which agent does each kind of task. "answer" goes to whichever agent a question was addressed to.
 TASK_AGENTS: dict[str, str] = {
@@ -48,8 +62,11 @@ TASK_AGENTS: dict[str, str] = {
     "build": "builder",
     "qa": "qa_guard",
     "publish": "launcher",
+    "ship": "launcher",
+    "compare": "visitor",
     "analyze": "analyst",
     "learn": "librarian",
+    "visit": "visitor",
 }
 QuestionKind = Literal["request_evidence", "challenge_finding", "request_revision", "clarify_constraint"]
 
@@ -95,6 +112,10 @@ class ProjectCreated(_Payload):
     #: real: the snippet on the live site. simulation: generated visitors, always labeled as such.
     mode: ExperimentMode = "real"
     simulation: SimulationSpec | None = None
+    #: Simulated visitors (AI usability walkthrough) before the audit. 0 skips them.
+    visitors: Annotated[int, Field(ge=0, le=5)] = 0
+    #: An optional goal for one visitor, e.g. "buy a bag of coffee".
+    visitor_goal: Annotated[str, Field(max_length=300)] | None = None
     constraints: list[Text] = Field(default_factory=list, max_length=20)
 
 
@@ -124,6 +145,43 @@ class ScreenshotRef(_Payload):
     viewport: Literal["desktop", "mobile"]
     width: Annotated[int, Field(gt=0)]
     height: Annotated[int, Field(gt=0)]
+
+
+class SessionRecorded(_Payload):
+    """One simulated visitor's walkthrough. AI behavior, not a real person's: shown as such."""
+
+    session_id: Ref
+    persona: Text
+    device: Literal["desktop", "mobile"]
+    task: Text
+    outcome: Literal["succeeded", "gave_up", "step_limit", "blocked"]
+    steps: Annotated[int, Field(ge=0, le=20)]
+    struggles: list[Text] = Field(default_factory=list, max_length=12)
+    #: In a before/after comparison: which version this visitor saw.
+    arm: Literal["control", "variant"] | None = None
+
+
+class ArmResult(_Payload):
+    """How the AI visitors did on one version of the page."""
+
+    visitors: Annotated[int, Field(ge=0, le=10)]
+    succeeded: Annotated[int, Field(ge=0, le=10)]
+    #: Average steps of the visitors who reached their goal; None if nobody did.
+    avg_steps: Annotated[float, Field(ge=0, le=20)] | None = None
+    struggles: Annotated[int, Field(ge=0, le=200)] = 0
+    session_ids: list[Ref] = Field(default_factory=list, max_length=10)
+
+
+class ComparisonRecorded(_Payload):
+    """AI visitors tried the same tasks on the original page and on the page with the change (demo store
+    only). A usability check with a small sample of AI visitors, not a statistical test of real people."""
+
+    comparison_id: Ref
+    variant_id: Ref
+    control: ArmResult
+    variant: ArmResult
+    outcome: Literal["better", "not_better"]
+    reason: Text
 
 
 class SiteCrawled(_Payload):
@@ -292,6 +350,17 @@ class ExperimentConcluded(_Payload):
     summary: Text
 
 
+class ChangeShipped(_Payload):
+    """A change applied to the demo store (demo only; real sites are never changed). The snippet on the
+    store's pages applies it for every visitor; the store's own files stay as they are."""
+
+    variant_id: Ref
+    change_id: Ref
+    page_url: Annotated[str, Field(min_length=1, max_length=2000)]
+    #: The page path that now carries the change, e.g. "/".
+    path: Annotated[str, Field(pattern=r"^/", max_length=500)]
+
+
 class LearningSaved(_Payload):
     lesson_id: Ref
     mode: ExperimentMode
@@ -329,7 +398,7 @@ def _spec(
     return EventSpec(payload, frozenset(producers), frozenset(consumers), changes_state, description)
 
 
-_AGENTS = {"scout", "auditor", "strategist", "builder", "qa_guard", "launcher", "analyst", "librarian"}
+_AGENTS = {"scout", "visitor", "auditor", "strategist", "builder", "qa_guard", "launcher", "analyst", "librarian"}
 
 CATALOG: dict[str, EventSpec] = {
     "project.created": _spec(ProjectCreated, {"api"}, {"orchestrator"}, True, "A user starts a project. -> CREATED"),
@@ -374,9 +443,16 @@ CATALOG: dict[str, EventSpec] = {
     "experiment.concluded": _spec(
         ExperimentConcluded, {"analyst"}, {"orchestrator", "librarian"}, True, "-> COMPLETED"
     ),
+    "comparison.recorded": _spec(
+        ComparisonRecorded, {"visitor"}, {"orchestrator"}, True, "AI visitors compared the original and the change."
+    ),
+    "change.shipped": _spec(
+        ChangeShipped, {"launcher"}, {"orchestrator"}, True, "Demo only: the winner is applied to the demo store."
+    ),
     "learning.saved": _spec(LearningSaved, {"librarian"}, {"orchestrator"}, True, "-> LEARNING_SAVED"),
     "project.cancelled": _spec(ProjectCancelled, {"api"}, {"orchestrator"}, True, "-> CANCELLED"),
     "project.resumed": _spec(ProjectResumed, {"api"}, {"orchestrator"}, True, "FAILED -> last good state"),
+    "session.recorded": _spec(SessionRecorded, {"visitor"}, {"orchestrator"}, False, "A simulated visitor finished."),
 }
 
 EventType = Literal[
@@ -402,9 +478,12 @@ EventType = Literal[
     "guardrail.tripped",
     "results.update",
     "experiment.concluded",
+    "comparison.recorded",
+    "change.shipped",
     "learning.saved",
     "project.cancelled",
     "project.resumed",
+    "session.recorded",
 ]
 
 

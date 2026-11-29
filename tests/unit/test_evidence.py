@@ -134,3 +134,46 @@ def test_hypothesis_stays_untested_until_there_is_data() -> None:
     assert isinstance(p, Prior) and (p.similar_tests, p.wins) == (5, 3)
     r = validate_finding(finding(), SNAPSHOT, prior=HypothesisPrior(similar_tests=4, wins=1))
     assert isinstance(r, Verified) and isinstance(r.confidence.hypothesis, Prior)
+
+
+# ---- simulated visitor sessions ---------------------------------------------------------------------
+
+WITH_SESSIONS = PageSnapshot(
+    url=SNAPSHOT.url, html=SNAPSHOT.html, screenshots=SNAPSHOT.screenshots, sessions={"ses_abc": 4}
+)
+
+
+def session_finding(session_id: str, step: int) -> dict:
+    return finding(
+        evidence=[
+            {"type": "session", "session_id": session_id, "step": step},
+            {"type": "dom", "selector": "section.hero a.btn", "expected_count": 3},
+        ]
+    )
+
+
+def test_a_cited_visitor_step_that_exists_is_verified() -> None:
+    r = validate_finding(session_finding("ses_abc", 4), WITH_SESSIONS)
+    assert isinstance(r, Verified)
+    assert any("simulated visitor" in c.detail for c in r.checks)
+    # Session plus DOM evidence: two kinds, so the heuristic's level is kept.
+    assert r.confidence.interpretation == "medium"
+
+
+@pytest.mark.parametrize(
+    ("session_id", "step", "why"),
+    [("ses_madeup", 1, "does not exist"), ("ses_abc", 5, "has 4 step(s)")],
+)
+def test_made_up_sessions_and_steps_are_rejected(session_id: str, step: int, why: str) -> None:
+    assert why in reasons(validate_finding(session_finding(session_id, step), WITH_SESSIONS))
+
+
+def test_session_evidence_alone_downgrades_the_interpretation() -> None:
+    only = finding(evidence=[{"type": "session", "session_id": "ses_abc", "step": 1}])
+    r = validate_finding(only, WITH_SESSIONS)
+    assert isinstance(r, Verified) and r.confidence.interpretation == "low"
+
+
+def test_session_evidence_is_strict() -> None:
+    bad = finding(evidence=[{"type": "session", "session_id": "ses_abc", "step": 99}])
+    assert "step" in reasons(validate_finding(bad, WITH_SESSIONS))

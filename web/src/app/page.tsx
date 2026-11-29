@@ -1,44 +1,57 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { ApiError, getCode, setCode, startAnalysis } from "@/lib/api";
+import { ApiError, getCode, getDemo, resetDemo, setCode, startAnalysis } from "@/lib/api";
 
 const DEMO_URL = "http://demo/";
 
 export default function Home() {
   const router = useRouter();
   const [url, setUrl] = useState("");
-  const [code, setCodeState] = useState("");
-  const [needCode, setNeedCode] = useState(false);
+  const [goal, setGoal] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // The access-code dialog: open with the address to analyze once a code is entered ("" = just save it).
+  const [asking, setAsking] = useState<string | null>(null);
+  const [demoChanged, setDemoChanged] = useState<string[]>([]);
 
-  async function analyze(target: string) {
+  function refreshDemo() {
+    getDemo()
+      .then((d) => setDemoChanged(d.changed_pages))
+      .catch(() => setDemoChanged([])); // no code yet, or the server has no demo store
+  }
+  useEffect(refreshDemo, []);
+
+  async function start(target: string) {
+    setBusy(true);
+    try {
+      const { id } = await startAnalysis(target, goal.trim());
+      router.push(`/a/${id}`);
+    } catch (e) {
+      const err = e as ApiError;
+      setBusy(false);
+      if (err.status === 401) {
+        setAsking(target);
+        setError("That access code is not valid.");
+      } else {
+        setError(err.message);
+      }
+    }
+  }
+
+  function analyze(target: string) {
     setError("");
     if (!target.trim()) {
       setError("Paste the address of a page to analyze.");
       return;
     }
-    // A code typed here wins; otherwise the one remembered from last time.
-    const useCode = code.trim() || getCode();
-    if (!useCode) {
-      setNeedCode(true);
-      setError("Enter your access code first.");
+    if (!getCode()) {
+      setAsking(target.trim());
       return;
     }
-    setCode(useCode);
-    setBusy(true);
-    try {
-      const { id } = await startAnalysis(target.trim());
-      router.push(`/a/${id}`);
-    } catch (e) {
-      const err = e as ApiError;
-      if (err.status === 401) setNeedCode(true);
-      setError(err.message);
-      setBusy(false);
-    }
+    start(target.trim());
   }
 
   return (
@@ -49,8 +62,8 @@ export default function Home() {
           What is costing this page conversions?
         </h1>
         <p className="mx-auto mt-3 max-w-xl text-center text-muted">
-          A team of AI agents audits the page, checks every piece of its own evidence, and previews the change most worth
-          testing. It takes about a minute.
+          Simulated visitors try to use the page, a team of AI agents audits it, checks every piece of its own evidence,
+          and previews the change most worth testing. It takes a few minutes.
         </p>
 
         <form
@@ -82,23 +95,22 @@ export default function Home() {
           </button>
         </form>
 
-        {needCode && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-            <label htmlFor="code" className="text-muted">
-              Access code
-            </label>
-            <input
-              id="code"
-              type="password"
-              value={code}
-              onChange={(e) => setCodeState(e.target.value)}
-              placeholder="from the organizers"
-              className="rounded-lg border border-line bg-panel px-3 py-2 outline-none focus:border-accent"
-            />
-          </div>
-        )}
+        <div className="mt-3 text-sm">
+          <label htmlFor="goal" className="sr-only">
+            What should visitors try to do? (optional)
+          </label>
+          <input
+            id="goal"
+            type="text"
+            maxLength={300}
+            placeholder="Optional: what should visitors try to do? e.g. find the price of the large bag"
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            className="w-full rounded-xl border border-line bg-panel px-3 py-2 outline-none placeholder:text-muted focus:border-accent"
+          />
+        </div>
 
-        {error && (
+        {error && asking === null && (
           <p role="alert" className="mt-3 text-sm text-bad">
             {error}
           </p>
@@ -116,12 +128,23 @@ export default function Home() {
           >
             Analyze the demo coffee store
           </button>
-          {!needCode && (
-            <button type="button" onClick={() => setNeedCode(true)} className="underline-offset-2 hover:underline">
-              Enter access code
-            </button>
-          )}
+          <button type="button" onClick={() => setAsking("")} className="underline-offset-2 hover:underline">
+            Access code
+          </button>
         </div>
+
+        {demoChanged.length > 0 && (
+          <p className="mt-3 text-center text-xs text-muted">
+            The demo store&apos;s snippet applies an approved change on {demoChanged.join(", ")}.{" "}
+            <button
+              type="button"
+              onClick={() => resetDemo().then(refreshDemo, (e: ApiError) => setError(e.message))}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              Reset it to the original
+            </button>
+          </p>
+        )}
 
         <ul className="mx-auto mt-12 grid max-w-xl gap-3 text-sm text-muted sm:grid-cols-3">
           <li>
@@ -129,8 +152,8 @@ export default function Home() {
             Every finding is checked against the real page before anyone sees it.
           </li>
           <li>
-            <strong className="block text-foreground">Nothing goes live</strong>
-            The analysis only previews changes. Publishing needs your approval.
+            <strong className="block text-foreground">Nothing changes unasked</strong>
+            Any site can be analyzed. Only the demo store can be changed, and only after you approve.
           </li>
           <li>
             <strong className="block text-foreground">Safe by design</strong>
@@ -138,6 +161,84 @@ export default function Home() {
           </li>
         </ul>
       </div>
+
+      {asking !== null && (
+        <CodeDialog
+          error={error}
+          starts={asking !== ""}
+          onCancel={() => {
+            setAsking(null);
+            setError("");
+          }}
+          onSubmit={(code) => {
+            setCode(code);
+            const target = asking;
+            setAsking(null);
+            setError("");
+            refreshDemo();
+            if (target) start(target);
+          }}
+        />
+      )}
     </main>
+  );
+}
+
+function CodeDialog({
+  error,
+  starts,
+  onCancel,
+  onSubmit,
+}: {
+  error: string;
+  starts: boolean;
+  onCancel: () => void;
+  onSubmit: (code: string) => void;
+}) {
+  const [value, setValue] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="code-title"
+      className="fixed inset-0 z-10 flex items-center justify-center bg-black/40 p-4"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+    >
+      <form
+        className="w-full max-w-sm rounded-2xl border border-line bg-panel p-5 shadow-lg"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value.trim()) onSubmit(value.trim());
+        }}
+      >
+        <h2 id="code-title" className="font-semibold">
+          Enter your access code
+        </h2>
+        <p className="mt-1 text-sm text-muted">From the organizers. It is remembered in this browser.</p>
+        <input
+          ref={input}
+          type="password"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          aria-label="Access code"
+          className="mt-3 w-full rounded-lg border border-line bg-background px-3 py-2 outline-none focus:border-accent"
+        />
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-bad">
+            {error}
+          </p>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onCancel} className="rounded-xl px-4 py-2 text-sm text-muted hover:text-foreground">
+            Cancel
+          </button>
+          <button type="submit" className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90">
+            {starts ? "Start the analysis" : "Save"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }

@@ -67,6 +67,7 @@ def test_an_analysis_runs_to_a_report_and_never_publishes(
     assert view["url"] == "https://example.com/"
     assert {a["key"]: a["status"] for a in view["agents"]} == {
         "scout": "done",
+        "visitor": "skipped",  # requested, but no visitor agent runs in this team
         "auditor": "done",
         "validator": "done",
         "strategist": "done",
@@ -121,3 +122,53 @@ def test_the_demo_store_can_be_allowed_explicitly(store: Store, monkeypatch: pyt
     c = TestClient(app)
     assert c.post("/v1/analyses", json={"url": "http://demo/"}, headers=CODE).status_code == 202
     assert c.post("/v1/analyses", json={"url": "http://demo:8080/"}, headers=CODE).status_code == 400  # only demo:80
+
+
+def test_run_again_starts_a_new_analysis_but_never_two_at_once(client: TestClient, store: Store) -> None:
+    from openframe.db import Project
+
+    first = client.post("/v1/analyses", json={"url": "https://example.com/"}, headers=CODE).json()["id"]
+    with store.sessions.begin() as s:  # what the Orchestrator would create
+        s.add(
+            Project(
+                id=first,
+                site_id="x",
+                start_url="https://example.com/",
+                goal_metric="conversions",
+                state="AUDITING",
+                data={"purpose": "analysis"},
+            )
+        )
+    # Still running: even "run again" returns it, so one page never costs two runs at once.
+    again = client.post("/v1/analyses", json={"url": "https://example.com/", "fresh": True}, headers=CODE).json()
+    assert again == {"id": first, "reused": True}
+    with store.sessions.begin() as s:
+        s.get(Project, first).state = "REPORT_READY"  # type: ignore[union-attr]
+    # Finished: a plain request reuses it; "run again" starts a new one; another goal is another analysis.
+    assert client.post("/v1/analyses", json={"url": "https://example.com/"}, headers=CODE).json()["id"] == first
+    fresh = client.post("/v1/analyses", json={"url": "https://example.com/", "fresh": True}, headers=CODE).json()
+    assert fresh["reused"] is False and fresh["id"] != first
+    other = client.post("/v1/analyses", json={"url": "https://example.com/", "goal": "Find the price"}, headers=CODE)
+    assert other.json()["reused"] is False
+    assert client.get(f"/v1/analyses/{first}", headers=CODE).json()["goal"] == ""
+
+
+def test_an_analysis_still_reports_when_no_preview_can_be_built(
+    client: TestClient, harness_factory, scans: ScanStore
+) -> None:
+    from openframe.agents.builder import BuildInput, BuildOutput
+
+    class NoChange:
+        async def build(self, data: BuildInput) -> BuildOutput:
+            return BuildOutput(ops=[{"op": "hide", "selector": "#not-on-the-page"}], rationale="x")
+
+    pid = client.post("/v1/analyses", json={"url": "example.com/"}, headers=CODE).json()["id"]
+    team = analysis_team(scans)
+    team[3] = BuilderAgent(NoChange(), scans.sessions)
+    h = harness_factory(team)
+    h.pump(h.state_is("REPORT_READY", "FAILED", "NOTHING_TO_TEST", project_id=pid))
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    assert view["state"] == "REPORT_READY"  # findings, score and ideas are kept
+    assert any(f["status"] == "verified" for f in view["findings"]) and view["hypotheses"]
+    assert any("without a clean preview" in line["text"] for line in view["feed"])
+    assert view["approval"]["allowed"] is False

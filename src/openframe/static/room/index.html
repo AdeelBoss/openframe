@@ -180,7 +180,8 @@ Do not mention prices, discounts or shipping terms.</textarea></label>
       var v = list[i], section = el("div");
       var head = el("div", "", "row");
       head.append(el("strong", v.id), el("span", v.status, "pill " + (v.status === "passed" ? "ok" : "bad")), el("span", "revision " + v.revision + " · for " + v.finding_ids.join(", "), "muted"));
-      section.append(head, el("p", v.rationale, "muted"));
+      section.append(head, el("p", v.summary || v.rationale));
+      if (v.summary && v.rationale) { var why = el("details"); why.append(el("summary", "The Builder's reasoning"), el("p", v.rationale, "muted")); section.append(why); }
       if (v.qa_reasons.length) { var ul = el("ul"); v.qa_reasons.forEach(function (r) { ul.append(el("li", r)); }); section.append(el("div", "QA Guard rejected it:"), ul); }
       var shots = el("div", "", "shots");
       for (var n of ["desktop_before", "desktop_after", "mobile_before", "mobile_after"]) {

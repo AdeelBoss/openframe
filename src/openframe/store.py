@@ -12,7 +12,16 @@ from urllib.parse import urlsplit
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import sessionmaker
 
-from openframe.db import Event, ExperimentRow, ExperimentVersion, FindingRow, MessageRow, Site, Snapshot
+from openframe.db import (
+    AppliedChange,
+    Event,
+    ExperimentRow,
+    ExperimentVersion,
+    FindingRow,
+    MessageRow,
+    Site,
+    Snapshot,
+)
 from openframe.schemas.ops import Experiment, ExperimentStatus
 
 if TYPE_CHECKING:
@@ -180,6 +189,76 @@ class Store:
                 .order_by(ExperimentRow.id)
             )
             return [{**r.definition, "version": r.version, "epoch": r.epoch} for r in rows]
+
+    # ---- applied changes: approved changes the snippet applies for every visitor -----------------
+
+    def applied_config(self, site_id: str) -> list[dict]:
+        """What the snippet gets: the site's active applied changes, oldest first."""
+        return [{"id": c.id, "pages": c.pages, "ops": c.ops} for c in self.applied_changes(site_id)]
+
+    def applied_changes(self, site_id: str) -> list[AppliedChange]:
+        with self.sessions() as s:
+            rows = s.scalars(
+                select(AppliedChange)
+                .where(AppliedChange.site_id == site_id, AppliedChange.removed_at.is_(None))
+                .order_by(AppliedChange.created_at, AppliedChange.id)
+            ).all()
+            for r in rows:
+                s.expunge(r)
+            return list(rows)
+
+    def apply_change(
+        self, *, site_id: str, pages: list[str], ops: list[dict], variant_id: str, project_id: str, summary: str = ""
+    ) -> str:
+        Experiment.model_validate(  # the same validation as any variant the snippet runs
+            {
+                "id": "applied",
+                "name": "applied change",
+                "mode": "real",
+                "status": "live",
+                "pages": pages,
+                "variants": [{"id": "control", "weight": 50, "ops": []}, {"id": "v", "weight": 50, "ops": ops}],
+                "goals": [{"id": "g", "type": "pageview", "path": pages[0]}],
+                "primary_goal": "g",
+            }
+        )
+        change_id = f"chg_{secrets.token_hex(5)}"
+        with self.sessions.begin() as s:
+            if s.get(Site, site_id) is None:
+                raise StoreError(404, f"unknown site {site_id}")
+            s.add(
+                AppliedChange(
+                    id=change_id,
+                    site_id=site_id,
+                    pages=pages,
+                    ops=ops,
+                    variant_id=variant_id,
+                    project_id=project_id,
+                    summary=summary[:500],
+                )
+            )
+        return change_id
+
+    def remove_applied(self, site_id: str) -> int:
+        """Puts the site's original pages back. Returns how many changes were removed."""
+        with self.sessions.begin() as s:
+            result = s.execute(
+                update(AppliedChange)
+                .where(AppliedChange.site_id == site_id, AppliedChange.removed_at.is_(None))
+                .values(removed_at=text("now()"))
+            )
+            return result.rowcount or 0  # type: ignore[attr-defined]
+
+    def applied_changed_at(self, site_id: str) -> datetime | None:
+        """When the site's applied changes last changed (one added or removed), by the database clock."""
+        with self.sessions() as s:
+            return s.scalar(
+                text(
+                    "SELECT max(greatest(created_at, coalesce(removed_at, created_at))) FROM applied_changes"
+                    " WHERE site_id = :site"
+                ),
+                {"site": site_id},
+            )
 
     # ---- events ---------------------------------------------------------------------------------
 
