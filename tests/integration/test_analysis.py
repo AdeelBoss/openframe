@@ -263,3 +263,15 @@ def test_a_fix_comes_with_several_designs_and_any_that_passes_qa_can_be_picked(
     assert [v["summary"] for v in designs] == ["Minimal", "Bold", "Copy-led"]
     assert [v["status"] for v in designs] == ["passed", "failed", "passed"]
     assert {v["revision"] for v in designs} == {0}
+
+
+def test_open_access_needs_no_code_but_keeps_the_limits(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENFRAME_ACCESS_CODES", "")
+    monkeypatch.setenv("OPENFRAME_OPEN_ACCESS", "1")
+    monkeypatch.setenv("OPENFRAME_ANALYSES_PER_HOUR", "1")
+    first = client.post("/v1/analyses", json={"url": "https://example.com/a"})
+    assert first.status_code == 202
+    assert client.get(f"/v1/analyses/{first.json()['id']}").status_code == 200
+    assert client.post("/v1/analyses", json={"url": "https://example.com/b"}).status_code == 429
+    monkeypatch.setenv("OPENFRAME_OPEN_ACCESS", "0")
+    assert client.post("/v1/analyses", json={"url": "https://example.com/c"}).status_code == 403

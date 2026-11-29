@@ -110,6 +110,12 @@ def access_codes() -> set[str]:
     return {c.strip() for c in os.environ.get("OPENFRAME_ACCESS_CODES", "").split(",") if c.strip()}
 
 
+def open_access() -> bool:
+    """OPENFRAME_OPEN_ACCESS=1: anyone may run analyses, without a code (for public judging). The
+    per-client hourly limit and the daily budget still apply."""
+    return os.environ.get("OPENFRAME_OPEN_ACCESS", "").strip().lower() in ("1", "true", "yes")
+
+
 def normalize_url(raw: str) -> str:
     raw = raw.strip()
     if "://" not in raw:
@@ -699,6 +705,8 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
     policy = policy or UrlPolicy()
 
     def require_code(request: Request) -> None:
+        if open_access():
+            return
         codes = access_codes()
         if not codes:
             raise HTTPException(403, "The public analysis page is not enabled on this server.")
