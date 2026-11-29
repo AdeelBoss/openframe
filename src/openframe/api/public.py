@@ -113,7 +113,12 @@ def access_codes() -> set[str]:
 def open_access() -> bool:
     """OPENFRAME_OPEN_ACCESS=1: anyone may run analyses, without a code (for public judging). The
     per-client hourly limit and the daily budget still apply."""
-    return os.environ.get("OPENFRAME_OPEN_ACCESS", "").strip().lower() in ("1", "true", "yes")
+    return os.environ.get("OPENFRAME_OPEN_ACCESS", "").strip().strip("'\"").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def normalize_url(raw: str) -> str:
@@ -710,6 +715,11 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
         given = request.headers.get("x-access-code") or request.query_params.get("code") or ""
         if not any(secrets.compare_digest(given, c) for c in codes):
             raise HTTPException(401, "That access code is not valid.")
+
+    @router.get("/v1/public-info")
+    def public_info() -> dict:
+        """How this server is set up for visitors (no secrets): lets you check a deployment."""
+        return {"open_access": open_access(), "access_codes_set": bool(access_codes()), "api_version": "2026-11-30"}
 
     @router.post("/v1/analyses", status_code=202)
     async def start(body: AnalyzeIn, request: Request) -> dict:

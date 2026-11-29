@@ -275,3 +275,13 @@ def test_open_access_needs_no_code_but_keeps_the_limits(client: TestClient, monk
     assert client.post("/v1/analyses", json={"url": "https://example.com/b"}).status_code == 429
     monkeypatch.setenv("OPENFRAME_OPEN_ACCESS", "0")
     assert client.post("/v1/analyses", json={"url": "https://example.com/c"}).status_code == 403
+
+
+def test_public_info_says_whether_a_code_is_needed(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert client.get("/v1/public-info").json()["open_access"] is False
+    monkeypatch.setenv("OPENFRAME_OPEN_ACCESS", ' "1" ')
+    assert client.get("/v1/public-info").json() == {
+        "open_access": True,
+        "access_codes_set": True,
+        "api_version": "2026-11-30",
+    }
