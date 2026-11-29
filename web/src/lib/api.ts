@@ -92,7 +92,7 @@ export function approveAnalysis(id: string, variantId = ""): Promise<{ id: strin
 export function requestFix(
   id: string,
   hypothesisId: string,
-  change: { instructions?: string; edits?: { index: number; text: string }[] } = {},
+  change: { instructions?: string; edits?: { index: number; text: string }[]; variant_id?: string } = {},
 ): Promise<{ id: string; requested: boolean }> {
   return call(`/v1/analyses/${encodeURIComponent(id)}/fixes`, {
     method: "POST",
@@ -253,6 +253,14 @@ export interface TestView {
   lesson: string | null;
 }
 
+export interface LogLine {
+  time: string;
+  agent: string;
+  to: string;
+  type: string;
+  text: string;
+}
+
 export interface FeedLine {
   time: string;
   agent: string;
@@ -283,6 +291,8 @@ export interface Analysis {
   approval?: Approval;
   test?: TestView | null;
   live?: LiveVisit[];
+  /** Every message between the agents, for the live logs. */
+  log?: LogLine[];
   hypotheses?: Hypothesis[];
   variants?: Variant[];
   feed: FeedLine[];

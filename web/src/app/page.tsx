@@ -3,14 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, getCode, getDemo, resetDemo, setCode, startAnalysis } from "@/lib/api";
+import { ApiError, DEMO_STORE_URL, getCode, getDemo, resetDemo, setCode, startAnalysis } from "@/lib/api";
 
 const DEMO_URL = "http://demo/";
 
 export default function Home() {
   const router = useRouter();
   const [url, setUrl] = useState("");
-  const [goal, setGoal] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // The access-code dialog: open with the address to analyze once a code is entered ("" = just save it).
@@ -27,7 +26,8 @@ export default function Home() {
   async function start(target: string) {
     setBusy(true);
     try {
-      const { id } = await startAnalysis(target, goal.trim());
+      // The demo store always gets a new run, so you see the team work on it from the start.
+      const { id } = await startAnalysis(target, "", target === DEMO_URL);
       router.push(`/a/${id}`);
     } catch (e) {
       const err = e as ApiError;
@@ -55,19 +55,23 @@ export default function Home() {
   }
 
   return (
-    <main className="flex flex-1 flex-col items-center px-4 py-14 sm:py-20">
-      <div className="w-full max-w-2xl">
-        <p className="mb-4 text-center font-mono text-xs uppercase tracking-[0.2em] text-accent">OpenFrame · an AI team for your website</p>
-        <h1 className="text-center text-3xl font-semibold leading-tight tracking-tight sm:text-5xl" style={{ textWrap: "balance" }}>
-          Find out why your website loses customers, and get a fix that&apos;s been checked.
+    <main className="flex flex-1 flex-col items-center justify-center px-4 py-16">
+      <div className="w-full max-w-2xl text-center">
+        <p className="of-fade-up font-mono text-sm font-semibold tracking-[0.3em] text-accent">OPENFRAME</p>
+        <h1
+          className="of-fade-up mt-5 text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl"
+          style={{ textWrap: "balance", animationDelay: "80ms" }}
+        >
+          Make any website{" "}
+          <span className="bg-gradient-to-r from-accent to-[#d4c8ff] bg-clip-text text-transparent">improve itself.</span>
         </h1>
-        <p className="mx-auto mt-4 max-w-xl text-center text-base leading-relaxed text-muted" style={{ textWrap: "pretty" }}>
-          Paste any web page. Seven AI agents open it, send AI shoppers through it, prove each problem on the real page, and
-          build a fix you can preview, adjust and approve. It takes 2 to 4 minutes.
+        <p className="of-fade-up mt-5 text-lg text-muted" style={{ animationDelay: "160ms" }}>
+          Understand visitors. Improve experiences. Increase conversions.
         </p>
 
         <form
-          className="mt-8 flex items-center gap-2 rounded-2xl border border-line bg-panel p-2 shadow-sm focus-within:border-accent"
+          className="of-fade-up mt-10 flex items-center gap-2 rounded-2xl border border-line bg-panel p-2 text-left shadow-lg shadow-black/20 focus-within:border-accent"
+          style={{ animationDelay: "240ms" }}
           onSubmit={(e) => {
             e.preventDefault();
             analyze(url);
@@ -81,7 +85,7 @@ export default function Home() {
             type="text"
             inputMode="url"
             autoComplete="url"
-            placeholder="https://your-site.com/pricing"
+            placeholder="https://your-site.com"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             className="min-w-0 flex-1 bg-transparent px-3 py-3 text-base outline-none placeholder:text-muted"
@@ -95,90 +99,50 @@ export default function Home() {
           </button>
         </form>
 
-        <div className="mt-3 text-sm">
-          <label htmlFor="goal" className="sr-only">
-            What should visitors try to do? (optional)
-          </label>
-          <input
-            id="goal"
-            type="text"
-            maxLength={300}
-            placeholder="Optional: a task for the AI shoppers, e.g. find the price of a bag"
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            className="w-full rounded-xl border border-line bg-panel px-3 py-2 outline-none placeholder:text-muted focus:border-accent"
-          />
-        </div>
-
-        <div className="mt-4 rounded-2xl border border-line bg-panel/70 p-4 text-sm">
-          <p className="font-medium">Any website can be analyzed. Only the demo store can be changed.</p>
-          <p className="mt-1 leading-relaxed text-muted">
-            On a site you don&apos;t own, the agents find what costs sales and preview fixes, but nothing on that site is ever
-            touched: changing a website takes its owner&apos;s permission. To see the whole loop, with a fix tested by AI
-            shoppers and applied for real, use our demo coffee store.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setUrl(DEMO_URL);
-              analyze(DEMO_URL);
-            }}
-            className="mt-3 rounded-xl border border-accent/50 bg-accent/10 px-3.5 py-2 font-medium hover:border-accent hover:bg-accent/20"
-          >
-            Try the full loop on the demo store
-          </button>
-        </div>
-
         {error && asking === null && (
           <p role="alert" className="mt-3 text-sm text-bad">
             {error}
           </p>
         )}
 
+        <div className="of-fade-up mt-6 text-sm text-muted" style={{ animationDelay: "360ms" }}>
+          <p>Any website can be analyzed. Only our demo store can be changed.</p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setUrl(DEMO_URL);
+                analyze(DEMO_URL);
+              }}
+              disabled={busy}
+              className="rounded-xl border border-accent/50 bg-accent/10 px-4 py-2 font-medium text-foreground transition hover:border-accent hover:bg-accent/20 disabled:opacity-60"
+            >
+              Try the demo store →
+            </button>
+            <a
+              href={DEMO_STORE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-xl border border-line px-4 py-2 text-foreground/90 transition hover:border-accent hover:text-foreground"
+            >
+              Open the demo store ↗
+            </a>
+          </div>
+        </div>
+
         {demoChanged.length > 0 && (
-          <p className="mt-3 text-center text-xs text-muted">
-            The demo store&apos;s snippet applies an approved change on {demoChanged.join(", ")}.{" "}
+          <p className="mt-2 text-xs text-muted">
+            The demo store has an approved change live.{" "}
             <button
               type="button"
               onClick={() => resetDemo().then(refreshDemo, (e: ApiError) => setError(e.message))}
               className="underline underline-offset-2 hover:text-foreground"
             >
-              Reset it to the original
+              Reset it
             </button>
           </p>
         )}
-
       </div>
-
-      <section className="mt-12 w-full max-w-5xl" aria-label="What we promise">
-        <ul className="grid gap-6 text-sm sm:grid-cols-3">
-          <li>
-            <strong className="block text-foreground">Proof for every problem</strong>
-            <span className="text-muted">
-              Each finding cites what was measured on the page or what a shopper did, and is checked against the real page before
-              you see it. Claims that don&apos;t hold up are thrown out.
-            </span>
-          </li>
-          <li>
-            <strong className="block text-foreground">Your website is never touched</strong>
-            <span className="text-muted">
-              Sites you don&apos;t own are only analyzed. Changes happen only on the demo store, only after you approve them,
-              through one OpenFrame script tag.
-            </span>
-          </li>
-          <li>
-            <strong className="block text-foreground">Safe, read-only browsing</strong>
-            <span className="text-muted">
-              The agents&apos; browser runs isolated. It never submits forms or buys anything, and refuses private addresses.
-            </span>
-          </li>
-        </ul>
-        <p className="mt-8 text-center text-xs text-muted">
-          Good to know: the AI shoppers are a simulation, not real people, and the page health score is a heuristic, not a
-          conversion rate. They show where a page is likely to lose visitors; a test with real visitors shows what actually
-          sells.
-        </p>
-      </section>
 
       {asking !== null && (
         <CodeDialog

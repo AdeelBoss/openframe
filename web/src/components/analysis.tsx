@@ -320,7 +320,7 @@ export function VariantPreview({ id, variants }: { id: string; variants: Variant
 }
 
 /** QA Guard's verdicts in order: rejections with their reasons, then the pass. */
-export function QaHistory({ variants }: { variants: Variant[] }) {
+export function QaHistory({ variants, labels = {} }: { variants: Variant[]; labels?: Record<string, string> }) {
   if (!variants.length) return null;
   return (
     <Card>
@@ -332,7 +332,7 @@ export function QaHistory({ variants }: { variants: Variant[] }) {
             <li key={v.id} className="of-fade-up relative" style={{ animationDelay: `${i * 80}ms` }}>
               <span className={`absolute -left-[26px] top-1 h-3 w-3 rounded-full border-2 border-panel ${tone}`} aria-hidden />
               <p className="text-sm font-medium">
-                Version {v.revision + 1}:{" "}
+                {labels[v.id] ?? `Version ${v.revision + 1}`}:{" "}
                 {v.status === "passed" ? (
                   <span className="text-ok">passed on desktop and mobile</span>
                 ) : v.status === "failed" ? (

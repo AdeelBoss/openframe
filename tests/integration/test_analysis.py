@@ -224,3 +224,42 @@ def test_after_the_report_another_fix_can_be_built_and_adjusted(
 
     # Unknown fixes and unfinished analyses are refused.
     assert client.post(f"/v1/analyses/{pid}/fixes", json={"hypothesis_id": "h_nope"}, headers=CODE).status_code == 404
+
+
+def test_a_fix_comes_with_several_designs_and_any_that_passes_qa_can_be_picked(
+    client: TestClient, harness_factory, store: Store, scans: ScanStore
+) -> None:
+    from openframe.agents.builder import BuildInput, BuildOutput
+    from openframe.agents.qa import QAAgent as QA
+    from openframe.browser.crawler import PreviewResult
+
+    from .fakes import CleanPreviewer
+
+    class ThreeDesigns(ScriptedBuilder):
+        async def build_designs(self, data: BuildInput, n: int) -> list[BuildOutput]:
+            self.inputs.append(data)
+            return [
+                BuildOutput(ops=[{"op": "setText", "selector": "#headline", "text": t}], rationale="r", summary=s)
+                for t, s in (("Fresh beans", "Minimal"), ("FRESH BEANS, ROASTED MONDAY", "Bold"), ("Beans", "Copy-led"))
+            ][:n]
+
+    class RejectsBold(CleanPreviewer):
+        async def preview(self, url: str, ops: list[dict]) -> PreviewResult:
+            result = await super().preview(url, ops)
+            if ops[0]["text"].isupper():
+                v = result.viewports[1]
+                v.after_qa = {**v.after_qa, "overflow": True, "page_width": 520}  # wider than the phone
+            return result
+
+    pid = client.post("/v1/analyses", json={"url": "example.com/"}, headers=CODE).json()["id"]
+    team = analysis_team(scans)
+    team[3] = BuilderAgent(ThreeDesigns(), scans.sessions)
+    team[4] = QA(RejectsBold(), scans.sessions, scans.data_dir)
+    h = harness_factory(team)
+    h.pump(h.state_is("REPORT_READY", "FAILED", "NOTHING_TO_TEST", project_id=pid))
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    assert view["state"] == "REPORT_READY"
+    designs = view["variants"]
+    assert [v["summary"] for v in designs] == ["Minimal", "Bold", "Copy-led"]
+    assert [v["status"] for v in designs] == ["passed", "failed", "passed"]
+    assert {v["revision"] for v in designs} == {0}

@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { FixStudio, OwnershipNote, ReportStrip } from "@/components/fix-studio";
 import { ChevronIcon } from "@/components/icons";
+import { LiveLogs } from "@/components/logs";
 import { Card, Pill, Skeleton, TopBar, formatDuration, useNow, type Tone } from "@/components/investigation";
 import { LiveStage, StepBar, TeamChat, TeamRoster, type PlainStep, type StepState } from "@/components/mission";
 import { ApiError, getAnalysis, startAnalysis, type Agent, type Analysis } from "@/lib/api";
@@ -199,6 +200,7 @@ export function AnalysisView({ id }: { id: string }) {
     <>
       {started && ended && <span className="font-mono tabular-nums">{formatDuration(ended - started)}</span>}
       {data.cost_usd !== undefined && <span className="font-mono tabular-nums">${data.cost_usd.toFixed(3)}</span>}
+      <LiveLogs data={data} running={!data.done || ["BUILDING", "REVISION", "QA"].includes(data.state)} />
       {data.done && (
         <button type="button" onClick={runAgain} disabled={rerunning} className="text-accent hover:underline disabled:opacity-60">
           {rerunning ? "Starting…" : "Run again"}
@@ -238,7 +240,11 @@ export function AnalysisView({ id }: { id: string }) {
         <>
           <StepBar
             steps={plainSteps(data, true)}
-            now={<strong className="text-foreground">The fix is being tested with AI shoppers</strong>}
+            now={
+              <strong className="text-foreground">
+                {data.test.done ? "The fix was tested with AI shoppers" : "The fix is being tested with AI shoppers"}
+              </strong>
+            }
           />
           <Card className="of-fade-up border-accent/40 bg-accent/5">
             <h2 className="text-base font-semibold">{data.test.done ? "The test is finished" : "The fix is being tested"}</h2>

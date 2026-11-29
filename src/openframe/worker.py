@@ -184,7 +184,11 @@ def build_worker(settings: Settings | None = None, until_idle: float | None = No
 
     settings = settings or Settings()
     sessions = make_sessionmaker(make_engine(settings.database_url))
-    redis = aioredis.from_url(os.environ.get("OPENFRAME_REDIS_URL", DEFAULT_REDIS_URL))
+    block_ms = int(_env_float("OPENFRAME_INBOX_BLOCK_MS", 200))
+    # redis-py's default 5 s socket timeout would cut off long blocking reads: allow for them.
+    redis = aioredis.from_url(
+        os.environ.get("OPENFRAME_REDIS_URL", DEFAULT_REDIS_URL), socket_timeout=max(5.0, block_ms / 1000 + 10)
+    )
     store = Store(sessions)
     scans = ScanStore(sessions, settings.data_dir)
     browser_url = os.environ.get("OPENFRAME_BROWSER_URL")
@@ -233,7 +237,7 @@ def build_worker(settings: Settings | None = None, until_idle: float | None = No
         # inside a free command allowance.
         relay_interval=_env_float("OPENFRAME_RELAY_INTERVAL_SECONDS", 0.1),
         reclaim_interval=_env_float("OPENFRAME_RECLAIM_INTERVAL_SECONDS", 0.0),
-        block_ms=int(_env_float("OPENFRAME_INBOX_BLOCK_MS", 200)),
+        block_ms=block_ms,
         until_idle=until_idle,
     )
 

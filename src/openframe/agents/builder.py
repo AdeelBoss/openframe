@@ -12,6 +12,7 @@ import json
 import logging
 import secrets
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
 import anthropic
@@ -90,6 +91,18 @@ class VariantOut(_Out):
     ops: list[OpOut]
 
 
+class DesignsOut(_Out):
+    designs: list[VariantOut]
+
+
+DESIGNS_PROMPT = (
+    "\n\nOffer {n} clearly different designs for this same fix, so the site owner can pick one: for example a"
+    " minimal change, a bolder visual change, and a change led by the wording. Each design is a complete set of"
+    " operations on its own and follows every rule above. Each design's summary names its approach in one plain"
+    " sentence."
+)
+
+
 def to_op(o: OpOut) -> dict:
     """The flat schema the model fills in -> one V1 operation."""
     if o.op == "setText":
@@ -149,9 +162,32 @@ class ClaudeBuilder:
         self.client = client or llm.make_client()
         self.model = model or llm.model_for("builder")
         self.schema = VariantOut.model_json_schema()
+        self.designs_schema = DesignsOut.model_json_schema()
 
     async def build(self, data: BuildInput) -> BuildOutput:
-        prompt = (
+        return parse_variant(await self._ask(self._prompt(data), self.schema))
+
+    async def build_designs(self, data: BuildInput, n: int) -> list[BuildOutput]:
+        """Several different designs for one fix, in one call. Unusable ones are dropped."""
+        text = await self._ask(self._prompt(data) + DESIGNS_PROMPT.format(n=n), self.designs_schema)
+        try:
+            items = json.loads(text).get("designs")
+        except (ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list):
+            raise AgentError("invalid_output", "the Builder's output had no list of designs", retryable=True)
+        out: list[BuildOutput] = []
+        for item in items[:n]:
+            try:
+                out.append(parse_variant(json.dumps(item)))
+            except AgentError as exc:
+                log.warning("builder: dropped a design: %s", exc.detail)
+        if not out:
+            raise AgentError("invalid_output", "the Builder proposed no usable design", retryable=True)
+        return out
+
+    def _prompt(self, data: BuildInput) -> str:
+        return (
             f"Page: {data.url}\n\nHypothesis:\n{json.dumps(data.hypothesis, indent=1)}\n\n"
             f"Verified findings behind it:\n{json.dumps(data.findings, indent=1)}\n\n"
             f"Site owner's constraints: {json.dumps(data.constraints)}\n\n"
@@ -167,9 +203,11 @@ class ClaudeBuilder:
                 else ""
             )
         )
+
+    async def _ask(self, prompt: str, schema: dict) -> str:
         output_config: BetaOutputConfigParam = {
             "effort": "high",
-            "format": {"type": "json_schema", "schema": self.schema},
+            "format": {"type": "json_schema", "schema": schema},
         }
         thinking: BetaThinkingConfigAdaptiveParam = {"type": "adaptive"}
         cache_control: BetaCacheControlEphemeralParam = {"type": "ephemeral"}
@@ -197,7 +235,7 @@ class ClaudeBuilder:
             raise AgentError("refused", "the model declined", retryable=False)
         if response.stop_reason == "max_tokens":
             raise AgentError("invalid_output", "cut off at max_tokens", retryable=True)
-        return parse_variant("".join(b.text for b in response.content if b.type == "text"))
+        return "".join(b.text for b in response.content if b.type == "text")
 
 
 OP_DEFAULTS: dict = {
@@ -282,6 +320,8 @@ def split_ops(ops: list[dict], html: str) -> tuple[list[dict], list[str]]:
 class BuilderAgent:
     model: BuilderModel
     sessions: sessionmaker
+    #: Designs to offer for a new fix (models that can: ``build_designs``); adjustments make one.
+    designs: int = 3
     actor: str = "builder"
 
     async def perform(self, ctx: TaskContext) -> list[Envelope]:
@@ -315,6 +355,8 @@ class BuilderAgent:
             # A request from the person: start from the latest version of this fix, with their edits.
             request = d.get("fix_request")
             base = next((v for v in reversed(earlier) if v.status == "passed"), earlier[-1] if earlier else None)
+            if request and request.get("variant_id"):  # the design the person picked
+                base = next((v for v in earlier if v.id == request["variant_id"]), base)
             adjustment = None
             edited: list[dict] | None = None
             if request and request["hypothesis_id"] == hypothesis_id and request["revision"] == d["revision"] and base:
@@ -336,44 +378,64 @@ class BuilderAgent:
             )
             html, revision = snap.html, d["revision"]
             base_summary = base.summary if base else ""
+        outs: list[BuildOutput]
         if edited is not None and adjustment is None:
             # Text edits only: no model needed. QA Guard still checks the result.
-            out = BuildOutput(ops=edited, rationale="The site owner's text edits.", summary=base_summary)
+            outs = [BuildOutput(ops=edited, rationale="The site owner's text edits.", summary=base_summary)]
+        elif adjustment is None and self.designs > 1 and hasattr(self.model, "build_designs"):
+            outs = await self.model.build_designs(data, self.designs)  # several designs to pick from
         else:
-            out = await self.model.build(data)
-        ops, problems = split_ops(out.ops, html)
-        if not ops:
+            outs = [await self.model.build(data)]
+        usable: list[BuildOutput] = []
+        problems_seen: list[str] = []
+        for out in outs:
+            ops, problems = split_ops(out.ops, html)
+            if problems:
+                # Keep the usable changes; QA Guard still previews and checks the result.
+                log.warning("builder: dropped %d unusable change(s): %s", len(problems), "; ".join(problems)[:500])
+                problems_seen += problems
+            if ops:
+                usable.append(BuildOutput(ops=ops, rationale=out.rationale, summary=out.summary))
+        if not usable:
             raise AgentError(
-                "invalid_output", ("; ".join(problems) or "the variant changes nothing")[:2000], retryable=True
+                "invalid_output", ("; ".join(problems_seen) or "the variant changes nothing")[:2000], retryable=True
             )
-        if problems:
-            # Keep the usable changes; QA Guard still previews and checks the result.
-            log.warning("builder: dropped %d unusable change(s): %s", len(problems), "; ".join(problems)[:500])
-            out = BuildOutput(ops=ops, rationale=out.rationale, summary=out.summary)
-        variant_id = f"var_{secrets.token_hex(4)}"
+        envelopes: list[Envelope] = []
+        ids: list[str] = []
+        now = datetime.now(UTC)
         with self.sessions.begin() as s:
-            s.add(
-                VariantRow(
-                    id=variant_id,
-                    project_id=ctx.project_id,
-                    hypothesis_id=hypothesis_id,
-                    finding_ids=hypothesis["finding_ids"],
-                    revision=revision,
-                    ops=out.ops,
-                    rationale=out.rationale,
-                    summary=out.summary or first_sentence(out.rationale),
-                    status="built",
-                    qa_checks=[],
-                    qa_reasons=[],
-                    screenshots={},
+            for n, out in enumerate(usable):
+                variant_id = f"var_{secrets.token_hex(4)}"
+                ids.append(variant_id)
+                s.add(
+                    VariantRow(
+                        id=variant_id,
+                        project_id=ctx.project_id,
+                        hypothesis_id=hypothesis_id,
+                        finding_ids=hypothesis["finding_ids"],
+                        revision=revision,
+                        ops=out.ops,
+                        rationale=out.rationale,
+                        summary=out.summary or first_sentence(out.rationale),
+                        status="built",
+                        qa_checks=[],
+                        qa_reasons=[],
+                        screenshots={},
+                        created_at=now + timedelta(milliseconds=n),  # designs keep their order
+                    )
                 )
-            )
-        ctx.result_refs, ctx.summary = [variant_id], f"{len(out.ops)} change(s), revision {revision}"
-        payload = {
-            "variant_id": variant_id,
-            "hypothesis_id": hypothesis_id,
-            "finding_ids": hypothesis["finding_ids"],
-            "revision": min(revision, 2),
-            "ops": out.ops,
-        }
-        return [ctx.emit("variant.built", payload, correlation=hypothesis_id)]
+                payload = {
+                    "variant_id": variant_id,
+                    "hypothesis_id": hypothesis_id,
+                    "finding_ids": hypothesis["finding_ids"],
+                    "revision": min(revision, 2),
+                    "ops": out.ops,
+                }
+                envelopes.append(ctx.emit("variant.built", payload, correlation=hypothesis_id))
+        ctx.result_refs = ids
+        ctx.summary = (
+            f"{len(ids)} design(s), revision {revision}"
+            if len(ids) > 1
+            else f"{len(usable[0].ops)} change(s), revision {revision}"
+        )
+        return envelopes
