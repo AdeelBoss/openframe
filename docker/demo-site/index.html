@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northwind Coffee</title>
+  <!-- OpenFrame: one async tag. The page never waits for it. -->
+  <script async src="/of.js" data-site="demo"></script>
+  <link rel="stylesheet" href="/store.css">
+</head>
+<body>
+  <header class="top"><strong>Northwind Coffee</strong><nav><a href="#beans">Beans</a><a href="#subscribe">Subscribe</a><a href="#cafes">Cafés</a></nav></header>
+
+  <section class="hero">
+    <h1>Small-batch coffee, roasted every Monday</h1>
+    <p>Single-origin beans from six farms we buy from directly, shipped within 48 hours of roasting.</p>
+    <div class="actions">
+      <a id="cta-shop" class="btn" href="/checkout.html">Shop beans</a>
+      <a id="cta-subscribe" class="btn cta-secondary" href="#subscribe">Start a subscription</a>
+      <a id="cta-cafes" class="btn cta-secondary" href="#cafes">Find a café</a>
+    </div>
+  </section>
+
+  <section id="beans" class="grid">
+    <article><h2>Huila, Colombia</h2><p>Red apple, panela, cocoa. 250 g · $16</p></article>
+    <article><h2>Guji, Ethiopia</h2><p>Blueberry, jasmine, lime. 250 g · $18</p></article>
+    <article><h2>Cerrado, Brazil</h2><p>Hazelnut, milk chocolate. 250 g · $14</p></article>
+  </section>
+
+  <section id="subscribe" class="band"><h2>Subscriptions</h2><p>Fresh beans every two or four weeks. Skip or cancel any time.</p></section>
+  <section id="cafes" class="band"><h2>Our cafés</h2><p>Portland · Seattle · Spokane</p></section>
+</body>
+</html>
