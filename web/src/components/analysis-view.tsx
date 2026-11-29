@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { FixStudio, OwnershipNote, ReportStrip } from "@/components/fix-studio";
+import { FixStudio, OwnershipNote, ReportStrip, ScorePayoff } from "@/components/fix-studio";
 import { ChevronIcon } from "@/components/icons";
 import { LiveLogs } from "@/components/logs";
 import { Card, Pill, Skeleton, TopBar, formatDuration, useNow, type Tone } from "@/components/investigation";
@@ -232,6 +232,7 @@ export function AnalysisView({ id }: { id: string }) {
               )
             }
           />
+          <ScorePayoff data={data} />
           <OwnershipNote data={data} />
           <ReportStrip data={data} />
           <FixStudio data={data} onChange={() => setTick((t) => t + 1)} />
@@ -271,6 +272,7 @@ export function AnalysisView({ id }: { id: string }) {
             steps={plainSteps(data, false)}
             now={<strong className="text-foreground">Done: no problem was strong enough to build a fix for</strong>}
           />
+          <ScorePayoff data={data} />
           <ReportStrip data={data} startOpen />
         </>
       ) : (
@@ -302,6 +304,9 @@ export function AnalysisView({ id }: { id: string }) {
             steps={plainSteps(data, false)}
             now={
               <>
+                {data.previous_score?.change_applied && (
+                  <span className="mr-2 rounded-full bg-ok/15 px-2 py-0.5 text-xs font-medium text-ok">Re-checking after your fix</span>
+                )}
                 <strong className="text-foreground">Now:</strong> {NOW_DOING[data.state] ?? STATUS[data.state]?.[0] ?? data.state}
               </>
             }

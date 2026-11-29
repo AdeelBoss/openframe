@@ -45,6 +45,12 @@ TABLES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_local_open_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's .env may switch open access on; tests decide it themselves."""
+    monkeypatch.delenv("OPENFRAME_OPEN_ACCESS", raising=False)
+
+
 @pytest.fixture(scope="session")
 def engine() -> Engine:
     eng = make_engine(TEST_DATABASE_URL)

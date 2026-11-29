@@ -325,13 +325,10 @@ def _health(s: Any, snapshot_id: str | None) -> dict | None:
 def approval_status(project: Project, variants: list[VariantRow], demo_ready: bool) -> dict:
     """Whether this analysis's change may be approved, and if not, why (in plain words)."""
     d = project.data
-    # Any fix that passed QA may be approved: the latest passed version of each, the current one first.
-    latest: dict[str, VariantRow] = {}
-    for v in sorted(variants, key=lambda v: v.revision):
-        if v.status == "passed":
-            latest[v.hypothesis_id] = v
-    chosen = latest.get(d.get("chosen") or "")
-    current = ([chosen.id] if chosen else []) + [v.id for v in latest.values() if v is not chosen]
+    # Any design that passed QA may be approved: the current fix's designs first, newest first.
+    passed = [v for v in sorted(variants, key=lambda v: (v.revision, v.created_at)) if v.status == "passed"]
+    mine = [v.id for v in passed if v.hypothesis_id == d.get("chosen")][::-1]
+    current = mine + [v.id for v in passed if v.id not in mine]
     reason = ""
     if d.get("comparison") or project.state in TEST_STATES:
         reason = "Already approved."

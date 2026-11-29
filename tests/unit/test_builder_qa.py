@@ -150,6 +150,21 @@ def test_one_malformed_finding_does_not_sink_the_audit() -> None:
     assert [f.id for f in parse_findings(json.dumps({"findings": [good, bad]}))] == ["f_1"]
 
 
+def test_findings_wrapped_in_prose_or_a_code_fence_are_still_read() -> None:
+    """A gateway may not enforce the JSON schema, and the model then wraps its JSON."""
+    import json
+
+    import pytest
+
+    from openframe.agents.auditor import AuditorError, parse_findings
+
+    body = json.dumps({"findings": []})
+    assert parse_findings(f"```json\n{body}\n```") == []
+    assert parse_findings(f"I dropped f_5: the page doesn't support it.\n\n{body}") == []
+    with pytest.raises(AuditorError):
+        parse_findings("I could not find any problems.")
+
+
 def test_the_builder_output_is_parsed_leniently_but_checked() -> None:
     import json
 

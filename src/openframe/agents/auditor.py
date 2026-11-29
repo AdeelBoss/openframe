@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -80,14 +81,31 @@ class AuditOutput(_Out):
     findings: list[FindingOut]
 
 
+_FENCED = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
+
+
+def _json_object(text: str) -> object:
+    """The JSON object in the reply. With the schema enforced the reply is exactly that object; through a
+    gateway that doesn't enforce it, the model may wrap it in a code fence or a sentence of explanation."""
+    candidates = [text.strip()]
+    if fenced := _FENCED.search(text):
+        candidates.append(fenced.group(1))
+    start, end = text.find("{"), text.rfind("}")
+    if 0 <= start < end:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except ValueError:
+            continue
+    raise AuditorError("invalid_output", "the output was not JSON", retryable=True)
+
+
 def parse_findings(text: str) -> list[FindingOut]:
     """Checks each finding on its own. Not every endpoint enforces the JSON schema strictly (a gateway
     may not), so one malformed finding is dropped instead of failing the whole audit. The validator
     still checks every finding that passes here."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise AuditorError("invalid_output", "the output was not JSON", retryable=True) from None
+    data = _json_object(text)
     items = data.get("findings") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise AuditorError("invalid_output", "the output had no findings list", retryable=True)
@@ -282,7 +300,8 @@ class ClaudeAuditor:
                 "type": "text",
                 "text": (
                     "The validator rejected these findings. Return corrected versions with the same ids, using only "
-                    "evidence that matches the page. Leave a finding out if the page doesn't support it.\n"
+                    "evidence that matches the page. Leave a finding out if the page doesn't support it. Reply "
+                    'with only the JSON object {"findings": [...]} in the same format as before, nothing else.\n'
                     f"{json.dumps(feedback, indent=1)}"
                 ),
             },
