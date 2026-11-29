@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/of.js", "destination": "https://YOUR-MODAL-WORKSPACE--openframe-api.modal.run/of.js" },
+    { "source": "/v1/config", "destination": "https://YOUR-MODAL-WORKSPACE--openframe-api.modal.run/v1/config" },
+    { "source": "/v1/collect", "destination": "https://YOUR-MODAL-WORKSPACE--openframe-api.modal.run/v1/collect" }
+  ],
+  "headers": [{ "source": "/(.*)", "headers": [{ "key": "Cache-Control", "value": "no-store" }] }]
+}

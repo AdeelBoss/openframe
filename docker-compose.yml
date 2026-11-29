@@ -57,6 +57,7 @@ services:
     volumes: [data:/data]
     depends_on:
       postgres: { condition: service_healthy }
+    restart: unless-stopped
 
   # Everything that thinks: the outbox relay, the Orchestrator, the sweeper, the validator and the
   # agents. Same image as the API, different entry point. It reaches the browser over the crawl network.
@@ -110,6 +111,7 @@ services:
     pids_limit: 512
     read_only: true
     tmpfs: [/tmp, /home/openframe]
+    restart: unless-stopped
 
   # The demo coffee store as a separate website (another origin, like a customer's), with the real
   # snippet tag. Visit http://localhost:4300; the Scout reaches it as http://demo/.
@@ -124,6 +126,7 @@ services:
     depends_on: [api]
     networks: [default, crawl]
     ports: ["127.0.0.1:4300:80"]
+    restart: unless-stopped
 
 networks:
   crawl: {}
