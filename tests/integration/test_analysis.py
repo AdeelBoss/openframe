@@ -285,3 +285,15 @@ def test_public_info_says_whether_a_code_is_needed(client: TestClient, monkeypat
         "access_codes_set": True,
         "api_version": "2026-11-30",
     }
+
+
+def test_http_demo_means_the_public_demo_store_on_a_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openframe.api.public import demo_alias
+
+    monkeypatch.setenv("OPENFRAME_DEMO_ORIGINS", "https://openframe-demo.vercel.app")
+    monkeypatch.setenv("OPENFRAME_DEMO_HOSTS", "openframe-demo.vercel.app")
+    assert demo_alias("http://demo/") == "https://openframe-demo.vercel.app/"
+    assert demo_alias("http://demo/checkout.html") == "https://openframe-demo.vercel.app/checkout.html"
+    assert demo_alias("https://example.com/") == "https://example.com/"
+    monkeypatch.setenv("OPENFRAME_DEMO_HOSTS", "demo")  # local Docker: http://demo/ is real
+    assert demo_alias("http://demo/") == "http://demo/"

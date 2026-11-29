@@ -80,6 +80,25 @@ export function startAnalysis(url: string, goal = "", fresh = false): Promise<{ 
 /** Where people open the demo store in their own browser (the agents reach it as http://demo/). */
 export const DEMO_STORE_URL = (process.env.NEXT_PUBLIC_DEMO_URL || "http://localhost:4300").replace(/\/$/, "");
 
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+const LOCAL_DEMO = ["localhost", "127.0.0.1"].includes(hostOf(DEMO_STORE_URL));
+
+/** The address the agents analyze for the demo store. Locally, inside Docker, it is http://demo/;
+ * deployed, it is the demo store's public address (NEXT_PUBLIC_DEMO_URL). */
+export const DEMO_ANALYZE_URL = LOCAL_DEMO ? "http://demo/" : `${DEMO_STORE_URL}/`;
+
+/** Whether a URL is the demo store (the only site OpenFrame may change). */
+export function isDemoUrl(url?: string | null): boolean {
+  const host = hostOf(url ?? "");
+  return !!host && (host === "demo" || host === hostOf(DEMO_STORE_URL));
+}
+
 /** Demo store only: test the previewed change with simulated visitors; a winner is applied to the store. */
 export function approveAnalysis(id: string, variantId = ""): Promise<{ id: string; approved: boolean }> {
   return call(`/v1/analyses/${encodeURIComponent(id)}/approve`, {

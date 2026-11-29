@@ -3,9 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, DEMO_STORE_URL, getCode, getDemo, resetDemo, setCode, startAnalysis } from "@/lib/api";
+import { ApiError, DEMO_ANALYZE_URL as DEMO_URL, DEMO_STORE_URL, getCode, getDemo, resetDemo, setCode, startAnalysis } from "@/lib/api";
 
-const DEMO_URL = "http://demo/";
 
 export default function Home() {
   const router = useRouter();

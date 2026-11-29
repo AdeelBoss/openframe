@@ -9,7 +9,7 @@ import { ChevronIcon } from "@/components/icons";
 import { LiveLogs } from "@/components/logs";
 import { Card, Pill, Skeleton, TopBar, formatDuration, useNow, type Tone } from "@/components/investigation";
 import { LiveStage, StepBar, TeamChat, TeamRoster, type PlainStep, type StepState } from "@/components/mission";
-import { ApiError, getAnalysis, startAnalysis, type Agent, type Analysis } from "@/lib/api";
+import { ApiError, getAnalysis, isDemoUrl, startAnalysis, type Agent, type Analysis } from "@/lib/api";
 
 const STATUS: Record<string, [string, Tone]> = {
   STARTING: ["Starting", "accent"],
@@ -86,7 +86,7 @@ function siteName(url?: string): string {
   if (!url) return "Website";
   try {
     const host = new URL(url).hostname.replace(/^www\./, "");
-    return host === "demo" ? "Northwind Coffee (demo store)" : host;
+    return isDemoUrl(url) ? "Northwind Coffee (demo store)" : host;
   } catch {
     return url;
   }

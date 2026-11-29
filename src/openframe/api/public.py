@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
-from openframe.agents.experiments import demo_site_id, is_demo_url
+from openframe.agents.experiments import demo_hosts, demo_site_id, is_demo_url
 from openframe.bus import publish
 from openframe.db import (
     FindingRow,
@@ -104,6 +104,17 @@ class FixIn(BaseModel):
     variant_id: Annotated[str, Field(max_length=128)] | None = None
     instructions: Annotated[str, Field(max_length=1000)] = ""
     edits: Annotated[list[TextEditIn], Field(max_length=30)] = []
+
+
+def demo_alias(url: str) -> str:
+    """http://demo/ is the demo store's name inside Docker. Where it isn't (a deployment), it means the
+    demo store's public address: the first of OPENFRAME_DEMO_ORIGINS."""
+    parts = urlsplit(url)
+    origins = [o.strip().rstrip("/") for o in os.environ.get("OPENFRAME_DEMO_ORIGINS", "").split(",") if o.strip()]
+    if (parts.hostname or "") != "demo" or "demo" in demo_hosts() or not origins:
+        return url
+    public = urlsplit(origins[0])
+    return urlunsplit((public.scheme, public.netloc, parts.path or "/", parts.query, ""))
 
 
 def access_codes() -> set[str]:
@@ -724,7 +735,7 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
     @router.post("/v1/analyses", status_code=202)
     async def start(body: AnalyzeIn, request: Request) -> dict:
         require_code(request)
-        url = normalize_url(body.url)
+        url = demo_alias(normalize_url(body.url))
         try:
             await policy.check(url)
         except UrlBlocked as exc:

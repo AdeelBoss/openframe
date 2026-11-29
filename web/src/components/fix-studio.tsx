@@ -11,7 +11,9 @@ import { Card, Pill, Skeleton, useCountUp } from "@/components/investigation";
 import { TeamChat } from "@/components/mission";
 import {
   ApiError,
+  DEMO_ANALYZE_URL,
   approveAnalysis,
+  isDemoUrl,
   headline,
   plain,
   requestFix,
@@ -172,12 +174,12 @@ export function OwnershipNote({ data }: { data: Analysis }) {
   } catch {
     host = "";
   }
-  if (!host || host === "demo") return null;
+  if (!host || isDemoUrl(data.url)) return null;
   async function tryDemo() {
     setBusy(true);
     setError("");
     try {
-      const next = await startAnalysis("http://demo/", "", false);
+      const next = await startAnalysis(DEMO_ANALYZE_URL, "", true);
       router.push(`/a/${next.id}`);
     } catch (e) {
       setError((e as ApiError).message);
