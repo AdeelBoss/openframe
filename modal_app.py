@@ -37,6 +37,11 @@ api_secret = modal.Secret.from_name("openframe-api")
 worker_secret = modal.Secret.from_name("openframe-worker")
 browser_secret = modal.Secret.from_name("openframe-browser")
 
+#: Modal skips a deploy when no code changed, and a changed Secret doesn't count, so running containers
+#: would keep the old values. After changing a secret, deploy with a new value to restart them:
+#:     OPENFRAME_RELOAD=$(date +%s) uvx modal deploy modal_app.py
+RELOAD_ENV = {"OPENFRAME_RELOAD": os.environ.get("OPENFRAME_RELOAD", "")}
+
 #: Not secret: how the code behaves on Modal.
 RUNTIME_ENV = {
     "OPENFRAME_ENV": "production",
@@ -103,6 +108,7 @@ class ReloadVolume:
 @app.function(
     image=base_image,
     secrets=[api_secret],
+    env=RELOAD_ENV,
     volumes={"/data": data},
     # One container: the rate limits and the daily budget counter live in its memory.
     max_containers=1,
@@ -121,6 +127,7 @@ def api():
 @app.function(
     image=base_image,
     secrets=[worker_secret],
+    env=RELOAD_ENV,
     volumes={"/data": data},
     max_containers=1,
     timeout=3600,
@@ -156,6 +163,7 @@ def worker() -> None:
 @app.function(
     image=browser_image,
     secrets=[browser_secret],
+    env=RELOAD_ENV,
     # Visits are kept in this container's memory between requests, so there must be exactly one.
     max_containers=1,
     scaledown_window=600,
