@@ -902,14 +902,17 @@ class Orchestrator:
         with the changed one, and the change is applied to the demo store if it helped. (The API allows
         this for the demo store only.)"""
         d = project.data
+        # The person may approve any fix that passed QA: it becomes the chosen one.
+        (wanted,) = env.payload["variant_ids"][:1] or [""]
+        info = d["variants"].get(wanted)
+        if info and info["status"] == "passed" and d.get("purpose") == "analysis" and not d.get("comparison"):
+            if d["chosen"] != info["hypothesis"] and d["chosen"] and d["hypotheses"][d["chosen"]]["status"] == "chosen":
+                d["hypotheses"][d["chosen"]]["status"] = "proposed"
+            d["chosen"], d["revision"] = info["hypothesis"], info["revision"]
+            d["hypotheses"][d["chosen"]]["status"] = "chosen"
         current = self._current_variants(project)
         passed = [v for v in current if d["variants"][v]["status"] == "passed"]
-        if (
-            d.get("purpose") != "analysis"
-            or d.get("comparison")
-            or not passed
-            or set(env.payload["variant_ids"]) != set(passed)
-        ):
+        if d.get("purpose") != "analysis" or d.get("comparison") or not passed or wanted not in passed:
             out.append(
                 self._decision(
                     project,
@@ -921,7 +924,7 @@ class Orchestrator:
                 )
             )
             return
-        d["comparison_variant"] = passed[0]
+        d["comparison_variant"] = wanted
         out.append(
             self._decision(
                 project,
@@ -932,7 +935,7 @@ class Orchestrator:
                 [env.id],
             )
         )
-        self._dispatch(s, project, "COMPARING", "compare", [passed[0]], out)
+        self._dispatch(s, project, "COMPARING", "compare", [wanted], out)
 
     def _on_fix_requested(self, s: Session, project: Project, env: Envelope, out: list[Envelope]) -> None:
         """After the report: build another suggested fix, or adjust one. QA Guard checks the result as

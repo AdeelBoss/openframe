@@ -33,6 +33,7 @@ from openframe.browser.crawler import (
 )
 from openframe.browser.visit import PageState, Visit, VisitBrowser, new_visit_id
 from openframe.security.urls import UrlPolicy
+from openframe.settings import require_secret
 
 #: Only one crawl at a time per container keeps memory predictable.
 _SLOTS = asyncio.Semaphore(int(os.environ.get("OPENFRAME_BROWSER_CONCURRENCY", "1")))
@@ -148,7 +149,9 @@ def result_from_json(d: dict) -> CrawlResult:
 
 
 def create_browser_app(crawler: Crawler | None = None, token: str | None = None) -> FastAPI:
-    token = token or os.environ.get("OPENFRAME_BROWSER_TOKEN", "dev-browser-token")
+    token = require_secret(
+        "OPENFRAME_BROWSER_TOKEN", token or os.environ.get("OPENFRAME_BROWSER_TOKEN", "dev-browser-token")
+    )
     crawler = crawler or Crawler(UrlPolicy(), channel=os.environ.get("OPENFRAME_BROWSER_CHANNEL") or None)
     app = FastAPI(title="OpenFrame browser", version="0.2.0")
 

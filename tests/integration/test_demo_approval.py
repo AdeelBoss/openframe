@@ -183,9 +183,9 @@ def test_other_sites_are_analyzed_but_never_approved(
     h.pump(h.state_is(*DONE, project_id=pid))
     view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
     assert view["state"] == "REPORT_READY"
-    assert view["approval"]["allowed"] is False and "demo store only" in view["approval"]["reason"]
+    assert view["approval"]["allowed"] is False and "isn't yours" in view["approval"]["reason"]
     res = client.post(f"/v1/analyses/{pid}/approve", headers=CODE)
-    assert res.status_code == 409 and "demo store only" in res.json()["detail"]
+    assert res.status_code == 409 and "try it on the demo store" in res.json()["detail"]
     assert applied(client) == []
 
 
@@ -255,3 +255,34 @@ def _arm(ok: int, steps: float | None) -> dict:
 )
 def test_the_comparison_rule(control: tuple, variant: tuple, outcome: str, reason: str) -> None:
     assert compare_arms(_arm(*control), _arm(*variant)) == (outcome, reason)
+
+
+def test_any_fix_that_passed_qa_can_be_the_one_approved(
+    client: TestClient, harness_factory, store: Store, scans: ScanStore
+) -> None:
+    visits = FakeVisits()
+    h = harness_factory(team(store, scans, PriceSeekingVisitor(), visits))
+    pid = analyze(client)
+    h.pump(h.state_is(*DONE, project_id=pid))
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    first_fix = view["variants"][0]["id"]
+    second = view["hypotheses"][1]["id"]
+    assert client.post(f"/v1/analyses/{pid}/fixes", json={"hypothesis_id": second}, headers=CODE).status_code == 202
+    h.pump(
+        lambda: (
+            len(client.get(f"/v1/analyses/{pid}", headers=CODE).json()["variants"]) == 2
+            and h.state_is("REPORT_READY", project_id=pid)()
+        )
+    )
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    assert set(view["approval"]["variant_ids"]) == {v["id"] for v in view["variants"]}
+    assert view["approval"]["variant_ids"][0] == view["variants"][1]["id"]  # the current fix first
+
+    # Approve the first fix, not the current one: that is the one the AI visitors check.
+    res = client.post(f"/v1/analyses/{pid}/approve", json={"variant_id": first_fix}, headers=CODE)
+    assert res.status_code == 202
+    h.pump(h.state_is("LEARNING_SAVED", "FAILED", project_id=pid), timeout=30)
+    view = client.get(f"/v1/analyses/{pid}", headers=CODE).json()
+    assert view["test"]["shipped"]["variant_id"] == first_fix
+    assert {x["id"]: x["status"] for x in view["hypotheses"]}[view["variants"][0]["hypothesis_id"]] == "chosen"
+    assert client.post(f"/v1/analyses/{pid}/approve", json={"variant_id": "var_nope"}, headers=CODE).status_code == 409

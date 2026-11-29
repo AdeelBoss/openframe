@@ -34,6 +34,7 @@ body {
   background:
     radial-gradient(1200px 500px at 15% -10%, color-mix(in oklab, var(--accent) 10%, transparent), transparent 70%),
     var(--background);
+  background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }

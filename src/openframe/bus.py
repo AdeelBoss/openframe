@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -174,6 +175,7 @@ class Inbox:
         *,
         consumer_name: str | None = None,
         reclaim_idle_ms: int = 30_000,
+        reclaim_interval: float = 0.0,
     ) -> None:
         self.actor = actor
         self.sessions = sessions
@@ -183,7 +185,13 @@ class Inbox:
         self.group = actor
         self.consumer = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
         self.reclaim_idle_ms = reclaim_idle_ms
+        #: Seconds between looks for entries a crashed worker left pending (0: every poll). Each look
+        #: is a Redis command, which matters on a hosted Redis that bills or caps per command.
+        self.reclaim_interval = reclaim_interval
+        self._last_reclaim = float("-inf")
         self._group_ready = False
+        #: Entries being handled right now (the on-demand worker stops only when nothing is).
+        self.in_flight = 0
 
     async def _ensure_group(self) -> None:
         if self._group_ready:
@@ -200,10 +208,17 @@ class Inbox:
         await self._ensure_group()
         entries: list[tuple[str, dict]] = []
         try:
-            claimed: Any = await self.redis.xautoclaim(
-                self.stream, self.group, self.consumer, min_idle_time=self.reclaim_idle_ms, start_id="0-0", count=count
-            )
-            entries.extend(claimed[1])
+            if time.monotonic() - self._last_reclaim >= self.reclaim_interval:
+                self._last_reclaim = time.monotonic()
+                claimed: Any = await self.redis.xautoclaim(
+                    self.stream,
+                    self.group,
+                    self.consumer,
+                    min_idle_time=self.reclaim_idle_ms,
+                    start_id="0-0",
+                    count=count,
+                )
+                entries.extend(claimed[1])
             if not entries:
                 # block_ms=0 reads without waiting. (Redis checks blocking timeouts about ten times a second,
                 # so very short blocks round up to ~100 ms.)
@@ -218,7 +233,11 @@ class Inbox:
                 return 0
             raise
         for stream_id, fields in entries:
-            await self._handle(stream_id if isinstance(stream_id, str) else stream_id.decode(), fields)
+            self.in_flight += 1
+            try:
+                await self._handle(stream_id if isinstance(stream_id, str) else stream_id.decode(), fields)
+            finally:
+                self.in_flight -= 1
         return len(entries)
 
     def _dead_letter(self, stream_id: str, raw: dict, reason: str) -> None:

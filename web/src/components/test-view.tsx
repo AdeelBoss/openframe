@@ -6,19 +6,8 @@ import { useEffect, useState } from "react";
 
 import { Journey } from "@/components/analysis";
 import { MonitorIcon, SparkIcon } from "@/components/icons";
-import {
-  ActivityDock,
-  Card,
-  InvestigationHeader,
-  Pill,
-  SectionTitle,
-  Skeleton,
-  TopBar,
-  formatDuration,
-  useCountUp,
-  useNow,
-  type Step,
-} from "@/components/investigation";
+import { Card, Pill, Skeleton, TopBar, formatDuration, useCountUp, useNow } from "@/components/investigation";
+import { LiveStage, StepBar, TeamChat, type PlainStep } from "@/components/mission";
 import { ApiError, DEMO_STORE_URL, getAnalysis, startAnalysis, type Analysis, type ArmResult, type Visitor } from "@/lib/api";
 
 function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefined; winner: boolean; delay: number }) {
@@ -26,7 +15,7 @@ function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefi
   const pct = r?.visitors ? (100 * (r.succeeded ?? 0)) / r.visitors : 0;
   return (
     <div
-      className={`of-fade-up rounded-xl border p-4 transition ${winner ? "border-ok/50 bg-ok/5 shadow-[0_0_30px_-12px_var(--ok)]" : "border-line bg-panel"}`}
+      className={`of-fade-up rounded-2xl border p-4 transition ${winner ? "border-ok/50 bg-ok/5 shadow-[0_0_30px_-12px_var(--ok)]" : "border-line bg-panel"}`}
       style={{ animationDelay: `${delay}ms` }}
     >
       <div className="flex items-center gap-2">
@@ -37,7 +26,7 @@ function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefi
         <>
           <p className="mt-1 text-3xl font-semibold tabular-nums">
             {ok}
-            <span className="ml-1 text-base font-normal text-muted">of {r.visitors} reached their goal</span>
+            <span className="ml-1 text-sm font-normal text-muted">of {r.visitors} reached their goal</span>
           </p>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-panel-2">
             <div
@@ -46,8 +35,8 @@ function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefi
             />
           </div>
           <p className="mt-2 text-xs text-muted">
-            {r.avg_steps !== null ? `${r.avg_steps} steps on average for those who did` : "Nobody reached the goal"} · {r.struggles}{" "}
-            struggle{r.struggles === 1 ? "" : "s"}
+            {r.avg_steps !== null ? `${r.avg_steps} steps on average for those who did` : "Nobody reached the goal"} ·{" "}
+            {r.struggles} struggle{r.struggles === 1 ? "" : "s"}
           </p>
         </>
       ) : (
@@ -71,7 +60,9 @@ function Journeys({ id, title, list }: { id: string; title: string; list: Visito
   );
 }
 
-/** The AI-visitor check after a demo analysis is approved. Polls until it is finished. */
+const DONE_STEPS = ["Look at the page", "Shoppers try it", "Find problems", "Check the proof", "Choose the fix"];
+
+/** The AI-shopper check after a demo fix is approved: mission control for the test. */
 export function TestView({ id }: { id: string }) {
   const router = useRouter();
   const [data, setData] = useState<Analysis | null>(null);
@@ -121,80 +112,84 @@ export function TestView({ id }: { id: string }) {
   }
 
   const c = test?.comparison;
-  // The check's part of the conversation: from the approval on.
+  // The test's part of the conversation: from the approval on.
   const all = data?.feed ?? [];
   const from = all.findIndex((l) => l.text.startsWith("Approved for an AI comparison"));
   const feed = from >= 0 ? all.slice(from) : [];
-  // A check that stopped sends the analysis back to its report, where it can be approved again.
   const stopped = !!data && !test && data.state === "REPORT_READY" && all.some((l) => l.text.includes("comparison stopped"));
-  const steps: Step[] = (test?.steps ?? []).map((s) => ({ key: s.key, label: s.name, status: s.status, detail: s.detail, role: s.role }));
   const started = feed.length ? new Date(feed[0].time).getTime() : null;
   const ended = test?.done && feed.length ? new Date(feed[feed.length - 1].time).getTime() : now;
+  const steps: PlainStep[] = [
+    ...DONE_STEPS.map((label) => ({ label, state: "done" as const })),
+    { label: "Test the fix", state: !test ? "pending" : test.done ? "done" : "active" },
+  ];
+  const working = test?.steps.find((s) => s.status === "working");
   const status = !test
     ? { label: stopped ? "Stopped" : "Not approved", tone: stopped ? ("bad" as const) : ("neutral" as const) }
     : !c
-      ? { label: "AI visitors browsing", tone: "accent" as const }
+      ? { label: "Shoppers testing", tone: "warn" as const }
       : c.outcome === "better"
-        ? { label: test.shipped ? "Helped · applied" : "Helped", tone: "ok" as const }
+        ? { label: test.shipped ? "Helped · live on the store" : "Helped", tone: "ok" as const }
         : { label: "Did not help", tone: "neutral" as const };
 
   return (
-    <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-5">
-      <TopBar back={{ href: `/a/${id}`, label: "Report" }} />
+    <main className="mx-auto w-full max-w-[1480px] flex-1 space-y-5 px-4 py-5">
+      <TopBar back={{ href: `/a/${id}`, label: "Back to the fixes" }} />
+      <header className="of-fade-up flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Does the fix help?</h1>
+          <p className="truncate text-sm text-muted">{data?.url ?? "…"} · the same AI shoppers on the original and on the fixed page</p>
+        </div>
+        <span className="flex-1" />
+        {started && ended && <span className="font-mono text-xs tabular-nums text-muted">{formatDuration(ended - started)}</span>}
+        <Pill tone={status.tone} live={running}>
+          {status.label}
+        </Pill>
+      </header>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="min-w-0 space-y-5">
-          {data ? (
-            <InvestigationHeader
-              kicker="OpenFrame / Change check"
-              title="Does the change help?"
-              subtitle={`${data.url} · the same AI visitors on the original and on the changed page`}
-              status={status}
-              steps={steps.length ? steps : [{ key: "visitor", label: "Visitors", status: "waiting" }]}
-              progressNote={c ? c.reason : test ? "AI visitors are trying both versions…" : "Waiting for approval"}
-              running={running}
-              meta={started && ended ? <span className="font-mono tabular-nums">{formatDuration(ended - started)}</span> : null}
-            />
-          ) : (
-            <Skeleton className="h-48 rounded-2xl" />
-          )}
+      {error && <p className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">{error}</p>}
+      {stopped && (
+        <p className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">
+          The test stopped before it finished, and nothing was changed.{" "}
+          <Link href={`/a/${id}`} className="underline">
+            Back to the fixes
+          </Link>{" "}
+          to approve it again.
+        </p>
+      )}
+      {data && !test && !stopped && (
+        <p className="text-sm text-muted">
+          No fix has been approved yet.{" "}
+          <Link href={`/a/${id}`} className="underline">
+            Back to the fixes
+          </Link>
+        </p>
+      )}
 
-          {error && <p className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">{error}</p>}
-          {stopped && (
-            <p className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">
-              The check stopped before it finished, and nothing was changed.{" "}
-              <Link href={`/a/${id}`} className="underline">
-                Back to the report
-              </Link>{" "}
-              to approve it again.
-            </p>
-          )}
-          {data && !test && !stopped && (
-            <p className="text-sm text-muted">
-              This analysis has not been approved yet.{" "}
-              <Link href={`/a/${id}`} className="underline">
-                Back to the report
-              </Link>
-            </p>
-          )}
+      {test && data && (
+        <>
+          <StepBar
+            steps={steps}
+            now={
+              <>
+                <strong className="text-foreground">{test.done ? "Done:" : "Now:"}</strong>{" "}
+                {c ? c.reason : "the same AI shoppers try the original page and the page with the fix"}
+              </>
+            }
+          />
+          <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)_360px]">
+            <div className="order-2 space-y-3 lg:order-1">
+              <Arm title="Original page" r={c?.control} winner={false} delay={0} />
+              <Arm title="With the fix" r={c?.variant} winner={c?.outcome === "better"} delay={120} />
+              <p className="rounded-xl border border-line bg-panel px-3 py-2.5 text-xs leading-relaxed text-muted">
+                <span className="text-foreground">The rule:</span> the fix helps if more AI shoppers reach their goal with it, or
+                as many do in at least one step fewer. A few AI shoppers are a usability check, not a statistical test of real
+                people.
+              </p>
+            </div>
 
-          {test && (
-            <>
-              <Card>
-                <SectionTitle hint="The same AI visitors and tasks on each version">Original against the change</SectionTitle>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Arm title="Original page" r={c?.control} winner={false} delay={0} />
-                  <Arm title="With the change" r={c?.variant} winner={c?.outcome === "better"} delay={120} />
-                </div>
-                <p className="mt-3 text-sm">{c ? c.reason : "The AI visitors are browsing both versions…"}</p>
-                <p className="mt-2 rounded-lg bg-panel-2 px-3 py-2 text-xs text-muted">
-                  <span className="text-foreground">The rule:</span> the change helps if more AI visitors reach their goal with
-                  it, or as many do in at least one step fewer on average. AI visitors, small sample: a usability check, not a
-                  statistical test of real people.
-                </p>
-              </Card>
-
-              {test.done && (
+            <div className="order-1 min-w-0 space-y-5 lg:order-2">
+              {test.done ? (
                 <Card className={`of-fade-up ${test.shipped ? "border-ok/40 bg-gradient-to-br from-ok/10 to-transparent" : ""}`}>
                   <div className="flex items-start gap-3">
                     <span
@@ -205,11 +200,11 @@ export function TestView({ id }: { id: string }) {
                       <SparkIcon />
                     </span>
                     <div className="min-w-0">
-                      <h2 className="text-base font-semibold">{test.shipped ? "The change is live on the demo store" : "Nothing was changed"}</h2>
+                      <h2 className="text-lg font-semibold">{test.shipped ? "The fix is live on the demo store" : "Nothing was changed"}</h2>
                       <p className="mt-1 text-sm text-muted">
                         {test.shipped
                           ? "The Launcher published it through the snippet already on the store, so every visitor now gets it. The store's own files are unchanged."
-                          : "Only a change that helps is applied."}
+                          : "Only a fix that helps is applied."}
                       </p>
                       {test.lesson && <p className="mt-2 text-sm">Lesson: {test.lesson}</p>}
                       <div className="mt-4 flex flex-wrap gap-2">
@@ -236,21 +231,32 @@ export function TestView({ id }: { id: string }) {
                     </div>
                   </div>
                 </Card>
+              ) : (
+                <LiveStage data={data} comparison />
               )}
+              {test.done && (
+                <Card>
+                  <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">What each AI shopper did</p>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Journeys id={id} title="On the original page" list={test.journeys.control} />
+                    <Journeys id={id} title="On the page with the fix" list={test.journeys.variant} />
+                  </div>
+                </Card>
+              )}
+            </div>
 
-              <Card>
-                <SectionTitle hint="Click a dot to see what a visitor saw at that step">What each AI visitor did</SectionTitle>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Journeys id={id} title="On the original page" list={test.journeys.control} />
-                  <Journeys id={id} title="On the page with the change" list={test.journeys.variant} />
-                </div>
-              </Card>
-            </>
-          )}
-        </div>
-
-        <ActivityDock lines={feed} running={running} />
-      </div>
+            <div className="order-3">
+              <div className="lg:sticky lg:top-4">
+                <TeamChat
+                  lines={feed}
+                  typing={running ? `${working?.name ?? "The team"} is working…` : null}
+                  className="h-[560px] lg:h-[calc(100vh-2rem)] lg:max-h-[720px]"
+                />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </main>
   );
 }

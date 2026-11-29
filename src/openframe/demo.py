@@ -7,6 +7,7 @@ create experiments like this one themselves.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -71,6 +72,8 @@ def seed_demo(store: Store, public_url: str) -> None:
             f"http://localhost:{port}",
             f"http://127.0.0.1:{port}",
             "http://localhost:4300",
+            # Where the demo store is hosted in production (e.g. https://openframe-demo.vercel.app).
+            *(o.strip() for o in os.environ.get("OPENFRAME_DEMO_ORIGINS", "").split(",") if o.strip()),
         ],
     )
     store.save_experiment("demo", DEMO_EXPERIMENT)

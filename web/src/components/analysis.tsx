@@ -8,7 +8,7 @@ import { useState } from "react";
 import { AlertIcon, ChevronIcon, MonitorIcon, PhoneIcon, ShieldIcon } from "@/components/icons";
 import { Card, Pill, SectionTitle, useCountUp, type Tone } from "@/components/investigation";
 import type { Analysis, Finding, Hypothesis, Score, Variant, Visitor } from "@/lib/api";
-import { screenshotUrl, variantShotUrl, visitStepUrl } from "@/lib/api";
+import { plain, screenshotUrl, variantShotUrl, visitStepUrl } from "@/lib/api";
 
 // ---- screenshots --------------------------------------------------------------------------------
 
@@ -178,10 +178,10 @@ export function FindingCard({ f, index = 0 }: { f: Finding; index?: number }) {
         <span className="capitalize text-muted">· {f.category}</span>
         <span className="ml-auto font-mono text-muted">{f.id}</span>
       </div>
-      <p className="mt-2.5 text-sm font-medium leading-snug">{f.observation}</p>
+      <p className="mt-2.5 text-sm font-medium leading-snug">{plain(f.observation)}</p>
       <p className="mt-1.5 text-sm text-muted">
         <span className="text-foreground/80">Why it matters{f.confidence ? ` (${f.confidence.interpretation} support)` : ""}: </span>
-        {f.inference}
+        {plain(f.inference)}
       </p>
       {verified && (
         <p className="mt-2 rounded-lg bg-panel-2 px-3 py-2 text-sm">
@@ -200,7 +200,7 @@ export function FindingCard({ f, index = 0 }: { f: Finding; index?: number }) {
           <ul className="mt-1.5 space-y-1 pl-5">
             {f.checks.map((c, i) => (
               <li key={i} className={f.status === "verified" ? "text-ok/90" : ""}>
-                {c}
+                {plain(c)}
               </li>
             ))}
           </ul>
@@ -332,7 +332,7 @@ export function QaHistory({ variants }: { variants: Variant[] }) {
             <li key={v.id} className="of-fade-up relative" style={{ animationDelay: `${i * 80}ms` }}>
               <span className={`absolute -left-[26px] top-1 h-3 w-3 rounded-full border-2 border-panel ${tone}`} aria-hidden />
               <p className="text-sm font-medium">
-                Revision {v.revision}:{" "}
+                Version {v.revision + 1}:{" "}
                 {v.status === "passed" ? (
                   <span className="text-ok">passed on desktop and mobile</span>
                 ) : v.status === "failed" ? (

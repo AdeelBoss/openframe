@@ -4,10 +4,12 @@ and results. Run with:  uv run uvicorn openframe.api.app:create_app --factory --
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -31,7 +33,7 @@ from openframe.db import (
 )
 from openframe.demo import seed_demo
 from openframe.schemas.events import Envelope
-from openframe.settings import PACKAGE_DIR, Settings
+from openframe.settings import PACKAGE_DIR, Settings, require_secret
 from openframe.store import CollectedEvent, ScanStore, Store, StoreError
 
 MAX_BODY_BYTES = 64 * 1024
@@ -158,8 +160,17 @@ def _cost(session, project_id: str) -> dict:
     }
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
+#: Requests that never queue work for the worker (the snippet's traffic), so they don't start one.
+NO_WAKE_PATHS = frozenset({"/v1/collect", "/v1/config"})
+
+
+def create_app(
+    settings: Settings | None = None, store: Store | None = None, wake: Callable[[], None] | None = None
+) -> FastAPI:
+    """``wake``, when given, is called after every successful write so an on-demand worker starts
+    (see ``openframe.wake``). It runs in a thread after the response, so it never slows a request."""
     settings = settings or Settings()
+    require_secret("OPENFRAME_ADMIN_TOKEN", settings.admin_token)
     if store is None:
         store = Store(
             make_sessionmaker(make_engine(settings.database_url)),
@@ -178,6 +189,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-Access-Code"],
     )
+
+    if wake is not None:
+        pending: set[asyncio.Task] = set()
+
+        @app.middleware("http")
+        async def _wake_worker(request: Request, call_next):  # type: ignore[no-untyped-def]
+            response = await call_next(request)
+            if request.method == "POST" and response.status_code < 400 and request.url.path not in NO_WAKE_PATHS:
+                task = asyncio.create_task(asyncio.to_thread(wake))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+            return response
 
     @app.exception_handler(StoreError)
     async def _store_error(_: Request, exc: StoreError) -> JSONResponse:

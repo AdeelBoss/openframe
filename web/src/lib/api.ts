@@ -19,6 +19,24 @@ export function setCode(code: string): void {
   }
 }
 
+/** Agents' text, without internal ids: "Simulated visitor ses_1a2b said" -> "A simulated shopper said". */
+export function plain(text: string): string {
+  return text
+    .replace(/\b[Ss]imulated visitor ses_[0-9a-f]+\b/g, (m) => (m[0] === "S" ? "A simulated shopper" : "a simulated shopper"))
+    .replace(/\bvisitor session "?ses_[0-9a-f]+"?/g, "a simulated shopper's visit")
+    .replace(/\bses_[0-9a-f]+\b/g, "a simulated shopper");
+}
+
+/** A long idea split into a short title (its first sentence) and the rest. */
+export function headline(text: string, max = 140): { title: string; rest: string } {
+  const clean = plain(text).trim();
+  const cut = clean.search(/[.!?](\s|$)/);
+  let title = cut > 0 ? clean.slice(0, cut + 1) : clean;
+  if (title.length > max) title = title.slice(0, max - 1).replace(/\s+\S*$/, "") + "…";
+  const rest = clean.slice(cut > 0 ? cut + 1 : clean.length).trim();
+  return { title, rest };
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -63,8 +81,41 @@ export function startAnalysis(url: string, goal = "", fresh = false): Promise<{ 
 export const DEMO_STORE_URL = (process.env.NEXT_PUBLIC_DEMO_URL || "http://localhost:4300").replace(/\/$/, "");
 
 /** Demo store only: test the previewed change with simulated visitors; a winner is applied to the store. */
-export function approveAnalysis(id: string): Promise<{ id: string; approved: boolean }> {
-  return call(`/v1/analyses/${encodeURIComponent(id)}/approve`, { method: "POST" });
+export function approveAnalysis(id: string, variantId = ""): Promise<{ id: string; approved: boolean }> {
+  return call(`/v1/analyses/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify(variantId ? { variant_id: variantId } : {}),
+  });
+}
+
+/** After the report: build another suggested fix, or adjust one (your words, or new text). */
+export function requestFix(
+  id: string,
+  hypothesisId: string,
+  change: { instructions?: string; edits?: { index: number; text: string }[] } = {},
+): Promise<{ id: string; requested: boolean }> {
+  return call(`/v1/analyses/${encodeURIComponent(id)}/fixes`, {
+    method: "POST",
+    body: JSON.stringify({ hypothesis_id: hypothesisId, ...change }),
+  });
+}
+
+/** What a simulated visitor is doing right now. */
+export interface LiveVisit {
+  session_id: string;
+  persona: string;
+  device: "desktop" | "mobile";
+  task: string;
+  arm: "control" | "variant" | null;
+  step: number;
+  status: "thinking" | "acting" | "done";
+  action?: string;
+  target?: string;
+  thought?: string;
+  struggle?: string;
+  struggles?: number;
+  outcome?: string;
+  done: boolean;
 }
 
 export function getDemo(): Promise<{ enabled: boolean; changed_pages: string[] }> {
@@ -134,6 +185,9 @@ export interface Hypothesis {
 
 export interface Variant {
   id: string;
+  hypothesis_id?: string;
+  /** Text this fix puts on the page, which a person may rewrite. */
+  editable?: { index: number; label: string; text: string }[];
   status: "built" | "passed" | "failed";
   revision: number;
   finding_ids: string[];
@@ -228,6 +282,7 @@ export interface Analysis {
   previous_score?: { id: string; overall: number; created_at: string; change_applied: boolean } | null;
   approval?: Approval;
   test?: TestView | null;
+  live?: LiveVisit[];
   hypotheses?: Hypothesis[];
   variants?: Variant[];
   feed: FeedLine[];

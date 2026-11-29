@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from sqlalchemy import select
 
-from openframe.agents.runtime import AgentError, TaskContext
+from openframe.agents.runtime import AgentError, TaskContext, parked
 from openframe.db import ExperimentRow, FindingRow, Lesson, MessageRow, Project, VariantRow
 from openframe.schemas.events import Envelope
 from openframe.stats import Rules, analyze
@@ -350,7 +350,11 @@ class AnalystAgent:
                         correlation=experiment_id,
                     )
                 ]
-            await asyncio.sleep(self.simulation_interval if mode == "simulation" else self.real_interval)
+            if mode == "simulation":
+                await asyncio.sleep(self.simulation_interval)
+            else:
+                async with parked():  # an on-demand worker may stop here; the next one resumes the loop
+                    await asyncio.sleep(self.real_interval)
         return []
 
 

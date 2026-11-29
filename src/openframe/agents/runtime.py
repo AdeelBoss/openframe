@@ -10,8 +10,9 @@ or already finished is skipped, so a late or duplicate assignment does no work.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -26,6 +27,27 @@ from openframe.schemas.events import Envelope
 log = logging.getLogger("openframe.agents")
 
 FailureKind = Literal["timeout", "invalid_output", "tool_error", "api_error", "refused"]
+
+
+#: Tasks that are only waiting a long time (the Analyst between hourly checks). An on-demand worker
+#: may stop while every running task is parked: the unacknowledged assignment is reclaimed by the next
+#: worker, which simply resumes the wait-and-check loop.
+_parked = 0
+
+
+def parked_count() -> int:
+    return _parked
+
+
+@contextlib.asynccontextmanager
+async def parked() -> AsyncIterator[None]:
+    """Marks a long wait inside a task as idle time for the on-demand worker."""
+    global _parked
+    _parked += 1
+    try:
+        yield
+    finally:
+        _parked -= 1
 
 
 class AgentError(Exception):

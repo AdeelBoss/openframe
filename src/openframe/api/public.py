@@ -92,6 +92,12 @@ class TextEditIn(BaseModel):
     text: Annotated[str, Field(min_length=1, max_length=300)]
 
 
+class ApproveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: Which fix to check (a variant that passed QA); the current one if left out.
+    variant_id: Annotated[str, Field(max_length=128)] = ""
+
+
 class FixIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hypothesis_id: Annotated[str, Field(min_length=1, max_length=128)]
@@ -298,16 +304,21 @@ def _health(s: Any, snapshot_id: str | None) -> dict | None:
 def approval_status(project: Project, variants: list[VariantRow], demo_ready: bool) -> dict:
     """Whether this analysis's change may be approved, and if not, why (in plain words)."""
     d = project.data
-    current = [
-        v.id
-        for v in variants
-        if v.hypothesis_id == d.get("chosen") and v.revision == d.get("revision") and v.status == "passed"
-    ]
+    # Any fix that passed QA may be approved: the latest passed version of each, the current one first.
+    latest: dict[str, VariantRow] = {}
+    for v in sorted(variants, key=lambda v: v.revision):
+        if v.status == "passed":
+            latest[v.hypothesis_id] = v
+    chosen = latest.get(d.get("chosen") or "")
+    current = ([chosen.id] if chosen else []) + [v.id for v in latest.values() if v is not chosen]
     reason = ""
     if d.get("comparison") or project.state in TEST_STATES:
         reason = "Already approved."
     elif not is_demo_url(project.start_url):
-        reason = "OpenFrame only analyzes this site. Changes can be applied to the demo store only."
+        reason = (
+            "This website isn't yours, so OpenFrame can analyze it and preview fixes, but never change it. "
+            "To see a fix tested and applied for real, try it on the demo store."
+        )
     elif not demo_ready:
         reason = "The demo store is not set up on this server, so nothing can be applied to it."
     elif project.state != "REPORT_READY":
@@ -772,8 +783,8 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
         return {"id": project_id, "requested": True}
 
     @router.post("/v1/analyses/{project_id}/approve", status_code=202)
-    def approve(project_id: str, request: Request) -> dict:
-        """Demo store only: test the previewed change with simulated visitors; apply it if it wins."""
+    def approve(project_id: str, request: Request, body: ApproveIn | None = None) -> dict:
+        """Demo store only: AI visitors check the chosen fix; it is applied to the demo store if it helps."""
         require_code(request)
         with store.sessions() as s:
             project = s.get(Project, project_id)
@@ -783,6 +794,10 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
             status = approval_status(project, variants, store.site(demo_site_id()) is not None)
         if not status["allowed"]:
             raise HTTPException(409, status["reason"])
+        wanted = body.variant_id if body and body.variant_id else status["variant_ids"][0]
+        if wanted not in status["variant_ids"]:
+            raise HTTPException(409, "Only a fix that passed QA on desktop and mobile can be approved.")
+        status["variant_ids"] = [wanted]
         env = Envelope.model_validate(
             {
                 "type": "approval.granted",

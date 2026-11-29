@@ -55,15 +55,15 @@ export default function Home() {
   }
 
   return (
-    <main className="flex flex-1 flex-col items-center justify-center px-4 py-16">
+    <main className="flex flex-1 flex-col items-center px-4 py-14 sm:py-20">
       <div className="w-full max-w-2xl">
-        <p className="mb-3 text-center font-mono text-xs uppercase tracking-widest text-muted">OpenFrame</p>
-        <h1 className="text-center text-3xl font-semibold tracking-tight sm:text-4xl" style={{ textWrap: "balance" }}>
-          What is costing this page conversions?
+        <p className="mb-4 text-center font-mono text-xs uppercase tracking-[0.2em] text-accent">OpenFrame · an AI team for your website</p>
+        <h1 className="text-center text-3xl font-semibold leading-tight tracking-tight sm:text-5xl" style={{ textWrap: "balance" }}>
+          Find out why your website loses customers, and get a fix that&apos;s been checked.
         </h1>
-        <p className="mx-auto mt-3 max-w-xl text-center text-muted">
-          Simulated visitors try to use the page, a team of AI agents audits it, checks every piece of its own evidence,
-          and previews the change most worth testing. It takes a few minutes.
+        <p className="mx-auto mt-4 max-w-xl text-center text-base leading-relaxed text-muted" style={{ textWrap: "pretty" }}>
+          Paste any web page. Seven AI agents open it, send AI shoppers through it, prove each problem on the real page, and
+          build a fix you can preview, adjust and approve. It takes 2 to 4 minutes.
         </p>
 
         <form
@@ -103,11 +103,30 @@ export default function Home() {
             id="goal"
             type="text"
             maxLength={300}
-            placeholder="Optional: what should visitors try to do? e.g. find the price of the large bag"
+            placeholder="Optional: a task for the AI shoppers, e.g. find the price of a bag"
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             className="w-full rounded-xl border border-line bg-panel px-3 py-2 outline-none placeholder:text-muted focus:border-accent"
           />
+        </div>
+
+        <div className="mt-4 rounded-2xl border border-line bg-panel/70 p-4 text-sm">
+          <p className="font-medium">Any website can be analyzed. Only the demo store can be changed.</p>
+          <p className="mt-1 leading-relaxed text-muted">
+            On a site you don&apos;t own, the agents find what costs sales and preview fixes, but nothing on that site is ever
+            touched: changing a website takes its owner&apos;s permission. To see the whole loop, with a fix tested by AI
+            shoppers and applied for real, use our demo coffee store.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setUrl(DEMO_URL);
+              analyze(DEMO_URL);
+            }}
+            className="mt-3 rounded-xl border border-accent/50 bg-accent/10 px-3.5 py-2 font-medium hover:border-accent hover:bg-accent/20"
+          >
+            Try the full loop on the demo store
+          </button>
         </div>
 
         {error && asking === null && (
@@ -115,23 +134,6 @@ export default function Home() {
             {error}
           </p>
         )}
-
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-sm text-muted">
-          <span>No site handy?</span>
-          <button
-            type="button"
-            onClick={() => {
-              setUrl(DEMO_URL);
-              analyze(DEMO_URL);
-            }}
-            className="rounded-full border border-line px-3 py-1 hover:border-accent hover:text-foreground"
-          >
-            Analyze the demo coffee store
-          </button>
-          <button type="button" onClick={() => setAsking("")} className="underline-offset-2 hover:underline">
-            Access code
-          </button>
-        </div>
 
         {demoChanged.length > 0 && (
           <p className="mt-3 text-center text-xs text-muted">
@@ -146,21 +148,37 @@ export default function Home() {
           </p>
         )}
 
-        <ul className="mx-auto mt-12 grid max-w-xl gap-3 text-sm text-muted sm:grid-cols-3">
+      </div>
+
+      <section className="mt-12 w-full max-w-5xl" aria-label="What we promise">
+        <ul className="grid gap-6 text-sm sm:grid-cols-3">
           <li>
-            <strong className="block text-foreground">Evidence, not guesses</strong>
-            Every finding is checked against the real page before anyone sees it.
+            <strong className="block text-foreground">Proof for every problem</strong>
+            <span className="text-muted">
+              Each finding cites what was measured on the page or what a shopper did, and is checked against the real page before
+              you see it. Claims that don&apos;t hold up are thrown out.
+            </span>
           </li>
           <li>
-            <strong className="block text-foreground">Nothing changes unasked</strong>
-            Any site can be analyzed. Only the demo store can be changed, and only after you approve.
+            <strong className="block text-foreground">Your website is never touched</strong>
+            <span className="text-muted">
+              Sites you don&apos;t own are only analyzed. Changes happen only on the demo store, only after you approve them,
+              through one OpenFrame script tag.
+            </span>
           </li>
           <li>
-            <strong className="block text-foreground">Safe by design</strong>
-            The agents&apos; browser runs isolated and refuses private addresses.
+            <strong className="block text-foreground">Safe, read-only browsing</strong>
+            <span className="text-muted">
+              The agents&apos; browser runs isolated. It never submits forms or buys anything, and refuses private addresses.
+            </span>
           </li>
         </ul>
-      </div>
+        <p className="mt-8 text-center text-xs text-muted">
+          Good to know: the AI shoppers are a simulation, not real people, and the page health score is a heuristic, not a
+          conversion rate. They show where a page is likely to lose visitors; a test with real visitors shows what actually
+          sells.
+        </p>
+      </section>
 
       {asking !== null && (
         <CodeDialog

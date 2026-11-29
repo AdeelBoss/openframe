@@ -12,9 +12,29 @@ REPO_DIR = PACKAGE_DIR.parent.parent
 DEFAULT_DATABASE_URL = "postgresql+psycopg://openframe:openframe@127.0.0.1:15432/openframe"
 
 
+def is_production() -> bool:
+    """OPENFRAME_ENV=production: secrets come only from the platform (Modal secrets), never from a
+    .env file, and the development defaults for tokens are refused."""
+    return os.environ.get("OPENFRAME_ENV", "").strip().lower() == "production"
+
+
+#: Development defaults. Fine on a laptop, never on the internet.
+DEV_SECRETS = frozenset({"dev-token", "dev-browser-token"})
+
+
+def require_secret(name: str, value: str) -> str:
+    """In production, refuses a missing, default or short secret so the service won't start open."""
+    if is_production() and (not value or value in DEV_SECRETS or len(value) < 24):
+        raise RuntimeError(f"{name} must be set to a long random value (24+ characters) in production")
+    return value
+
+
 def load_dotenv(path: Path | None = None) -> None:
     """Reads KEY=value lines from the repository's .env into the environment, for local runs
-    (``uv run ...``). Variables already set always win. Docker Compose reads .env by itself."""
+    (``uv run ...``). Variables already set always win. Docker Compose reads .env by itself.
+    Never in production: there, secrets come only from the platform."""
+    if is_production():
+        return
     path = path or REPO_DIR / ".env"
     if not path.is_file():
         return

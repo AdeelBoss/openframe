@@ -365,7 +365,7 @@ export function AreaTabs({ areas, active, onPick }: { areas: Area[]; active: str
 
 // ---- live activity ------------------------------------------------------------------------------
 
-const AGENT_NAME: Record<string, string> = {
+export const AGENT_NAME: Record<string, string> = {
   api: "You",
   orchestrator: "Orchestrator",
   scout: "Scout",
@@ -380,7 +380,7 @@ const AGENT_NAME: Record<string, string> = {
   librarian: "Librarian",
 };
 
-const ICON_BY_TYPE: Record<string, (p: { className?: string }) => ReactNode> = {
+export const ICON_BY_TYPE: Record<string, (p: { className?: string }) => ReactNode> = {
   "project.created": SparkIcon,
   "site.crawled": GlobeIcon,
   "session.recorded": UsersIcon,
@@ -406,7 +406,7 @@ const GROUP_TITLE: Record<string, (n: number) => string> = {
   "session.recorded": (n) => `${n} visitors finished exploring`,
 };
 
-interface ActivityItem {
+export interface ActivityItem {
   id: string;
   type: string;
   agent: string;
@@ -418,7 +418,7 @@ interface ActivityItem {
   children: FeedLine[];
 }
 
-function toItems(lines: FeedLine[]): ActivityItem[] {
+export function toItems(lines: FeedLine[]): ActivityItem[] {
   const out: ActivityItem[] = [];
   lines.forEach((l, i) => {
     const prev = out[out.length - 1];
