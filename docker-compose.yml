@@ -49,6 +49,8 @@ services:
       # The "paste a URL" page: access codes for judges, limits, and the demo store as the one private
       # address that may be analyzed. Values come from .env (never committed).
       OPENFRAME_ACCESS_CODES: ${OPENFRAME_ACCESS_CODES:-}
+      # 1: anyone may run analyses without a code (public judging). Hourly limit and daily budget still apply.
+      OPENFRAME_OPEN_ACCESS: ${OPENFRAME_OPEN_ACCESS:-0}
       OPENFRAME_ANALYSES_PER_HOUR: ${OPENFRAME_ANALYSES_PER_HOUR:-10}
       OPENFRAME_DAILY_BUDGET_USD: ${OPENFRAME_DAILY_BUDGET_USD:-1.00}
       OPENFRAME_ANALYSIS_VISITORS: ${OPENFRAME_ANALYSIS_VISITORS:-3}
@@ -73,6 +75,10 @@ services:
       # Model access: a gateway (LiteLLM) or Anthropic directly. Values come from .env (never committed).
       OPENFRAME_LLM_BASE_URL: ${OPENFRAME_LLM_BASE_URL:-}
       OPENFRAME_LLM_API_KEY: ${OPENFRAME_LLM_API_KEY:-}
+      # The organizers' names for the same settings also work.
+      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      LITELLM_MODEL: ${LITELLM_MODEL:-}
       OPENFRAME_MODEL_DEFAULT: ${OPENFRAME_MODEL_DEFAULT:-}
       OPENFRAME_MODEL_AUDITOR: ${OPENFRAME_MODEL_AUDITOR:-}
       OPENFRAME_MODEL_STRATEGIST: ${OPENFRAME_MODEL_STRATEGIST:-}

@@ -34,7 +34,7 @@ export default function Home() {
       setBusy(false);
       if (err.status === 401) {
         setAsking(target);
-        setError("That access code is not valid.");
+        setError(getCode() ? "That access code is not valid." : "");
       } else {
         setError(err.message);
       }
@@ -47,10 +47,7 @@ export default function Home() {
       setError("Paste the address of a page to analyze.");
       return;
     }
-    if (!getCode()) {
-      setAsking(target.trim());
-      return;
-    }
+    // No code upfront: the server may be open. If it wants one, start() opens the code dialog.
     start(target.trim());
   }
 

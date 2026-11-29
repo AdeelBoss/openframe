@@ -69,3 +69,20 @@ def test_refusal_fallbacks_only_when_calling_anthropic_directly(monkeypatch: pyt
     monkeypatch.setenv("OPENFRAME_LLM_API_KEY", "x")
     asyncio.run(llm.create(client, "claude-sonnet-5-5", max_tokens=10, messages=[]))
     assert "fallbacks" not in client.kwargs[-1]
+
+
+def test_the_organizers_litellm_names_work_too(monkeypatch) -> None:
+    from openframe import llm
+
+    for name in (
+        "OPENFRAME_LLM_BASE_URL",
+        "OPENFRAME_LLM_API_KEY",
+        "OPENFRAME_MODEL_DEFAULT",
+        "OPENFRAME_MODEL_AUDITOR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LITELLM_BASE_URL", "https://gateway.example/")
+    monkeypatch.setenv("LITELLM_API_KEY", "test-key")
+    monkeypatch.setenv("LITELLM_MODEL", "claude-sonnet-5-5")
+    assert llm.using_gateway() and llm.available()
+    assert llm.model_for("auditor") == "claude-sonnet-5-5"

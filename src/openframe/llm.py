@@ -33,6 +33,12 @@ from openframe.db import LlmCall
 
 log = logging.getLogger("openframe.llm")
 
+
+def _env(*names: str) -> str:
+    """The first of these environment variables that is set. The organizers' LITELLM_* names work too."""
+    return next((os.environ[n] for n in names if os.environ.get(n)), "")
+
+
 DEFAULT_MODEL = "claude-haiku"
 DEFAULT_BUDGET_USD = 0.50
 
@@ -66,7 +72,7 @@ def configure(sessions: sessionmaker | None) -> None:
 
 
 def using_gateway() -> bool:
-    return bool(os.environ.get("OPENFRAME_LLM_BASE_URL") and os.environ.get("OPENFRAME_LLM_API_KEY"))
+    return bool(_env("OPENFRAME_LLM_BASE_URL", "LITELLM_BASE_URL") and _env("OPENFRAME_LLM_API_KEY", "LITELLM_API_KEY"))
 
 
 def available() -> bool:
@@ -76,14 +82,17 @@ def available() -> bool:
 def make_client() -> anthropic.AsyncAnthropic:
     if using_gateway():
         return anthropic.AsyncAnthropic(
-            base_url=os.environ["OPENFRAME_LLM_BASE_URL"].rstrip("/"), api_key=os.environ["OPENFRAME_LLM_API_KEY"]
+            base_url=_env("OPENFRAME_LLM_BASE_URL", "LITELLM_BASE_URL").rstrip("/"),
+            api_key=_env("OPENFRAME_LLM_API_KEY", "LITELLM_API_KEY"),
         )
     return anthropic.AsyncAnthropic()
 
 
 def model_for(agent: str) -> str:
     return (
-        os.environ.get(f"OPENFRAME_MODEL_{agent.upper()}") or os.environ.get("OPENFRAME_MODEL_DEFAULT") or DEFAULT_MODEL
+        os.environ.get(f"OPENFRAME_MODEL_{agent.upper()}")
+        or _env("OPENFRAME_MODEL_DEFAULT", "LITELLM_MODEL")
+        or DEFAULT_MODEL
     )
 
 
