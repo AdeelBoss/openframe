@@ -4,41 +4,43 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { Journey } from "@/components/analysis";
-import { MonitorIcon, SparkIcon } from "@/components/icons";
-import { LiveLogs } from "@/components/logs";
+import { CompareSlider, Journey } from "@/components/analysis";
+import { CheckIcon, ChevronIcon, MonitorIcon, PhoneIcon, XIcon } from "@/components/icons";
 import { Card, Pill, Skeleton, TopBar, formatDuration, useCountUp, useNow } from "@/components/investigation";
+import { LiveLogs } from "@/components/logs";
 import { LiveStage, StepBar, TeamChat, type PlainStep } from "@/components/mission";
-import { ApiError, DEMO_STORE_URL, getAnalysis, startAnalysis, type Analysis, type ArmResult, type Visitor } from "@/lib/api";
+import {
+  ApiError,
+  DEMO_STORE_URL,
+  getAnalysis,
+  startAnalysis,
+  variantShotUrl,
+  type Analysis,
+  type ArmResult,
+  type TestView as Test,
+  type Visitor,
+} from "@/lib/api";
+
+// ---- while the test runs ------------------------------------------------------------------------------
 
 function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefined; winner: boolean; delay: number }) {
   const ok = useCountUp(r?.succeeded ?? 0);
   const pct = r?.visitors ? (100 * (r.succeeded ?? 0)) / r.visitors : 0;
   return (
     <div
-      className={`of-fade-up rounded-2xl border p-4 transition ${winner ? "border-ok/50 bg-ok/5 shadow-[0_0_30px_-12px_var(--ok)]" : "border-line bg-panel"}`}
+      className={`of-fade-up rounded-2xl border p-4 transition ${winner ? "border-ok/50 bg-ok/5" : "border-line bg-panel"}`}
       style={{ animationDelay: `${delay}ms` }}
     >
-      <div className="flex items-center gap-2">
-        <p className="text-xs text-muted">{title}</p>
-        {winner && <Pill tone="ok">Helped</Pill>}
-      </div>
+      <p className="text-xs text-muted">{title}</p>
       {r ? (
         <>
           <p className="mt-1 text-3xl font-semibold tabular-nums">
             {ok}
-            <span className="ml-1 text-sm font-normal text-muted">of {r.visitors} reached their goal</span>
+            <span className="ml-1 text-sm font-normal text-muted">of {r.visitors} got there</span>
           </p>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-panel-2">
-            <div
-              className={`h-full rounded-full ${winner ? "bg-ok" : "bg-accent"}`}
-              style={{ width: `${pct}%`, transition: "width 900ms cubic-bezier(0.2,0.7,0.2,1)" }}
-            />
+            <div className={`h-full rounded-full ${winner ? "bg-ok" : "bg-accent"}`} style={{ width: `${pct}%`, transition: "width 900ms ease" }} />
           </div>
-          <p className="mt-2 text-xs text-muted">
-            {r.avg_steps !== null ? `${r.avg_steps} steps on average for those who did` : "Nobody reached the goal"} ·{" "}
-            {r.struggles} struggle{r.struggles === 1 ? "" : "s"}
-          </p>
         </>
       ) : (
         <div className="mt-3 space-y-2">
@@ -50,20 +52,261 @@ function Arm({ title, r, winner, delay }: { title: string; r: ArmResult | undefi
   );
 }
 
-function Journeys({ id, title, list }: { id: string; title: string; list: Visitor[] }) {
+// ---- the result ---------------------------------------------------------------------------------------
+
+function RuleInfo() {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="min-w-0">
-      <h3 className="mb-2 text-sm font-medium">{title}</h3>
-      <div className="space-y-3">
-        {list.length ? list.map((v, i) => <Journey key={v.id} id={id} v={v} index={i} />) : <Skeleton className="h-28" />}
-      </div>
-    </div>
+    <span className="relative inline-block">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label="How OpenFrame decides"
+        className="grid h-6 w-6 place-items-center rounded-full border border-line text-xs text-muted hover:border-accent hover:text-foreground"
+      >
+        i
+      </button>
+      {open && (
+        <span className="of-fade-up absolute right-0 top-8 z-10 block w-72 rounded-xl border border-line bg-background p-3 text-left text-xs leading-relaxed text-muted shadow-2xl">
+          <span className="text-foreground">How it decides:</span> the fix helps if more AI shoppers reach their goal with it, or
+          as many do in at least one step fewer. A few AI shoppers are a usability check, not a statistical test of real people.
+        </span>
+      )}
+    </span>
   );
 }
 
+function BigNumber({ value, of, tone }: { value: number; of: number; tone: "ok" | "muted" }) {
+  const shown = useCountUp(value, 1100);
+  return (
+    <span className={`font-mono text-5xl font-semibold tabular-nums sm:text-6xl ${tone === "ok" ? "text-ok" : "text-foreground/70"}`}>
+      {shown}
+      <span className="text-2xl text-muted">/{of}</span>
+    </span>
+  );
+}
+
+function ResultHero({ data, test }: { data: Analysis; test: Test }) {
+  const c = test.comparison;
+  const helped = c?.outcome === "better";
+  const variants = data.variants ?? [];
+  const shipped = variants.find((v) => v.id === test.shipped?.variant_id) ?? [...variants].reverse().find((v) => v.status === "passed");
+  const [view, setView] = useState<"desktop" | "mobile">("desktop");
+  const lesson = test.lesson?.split(":")[0]?.replace(/_/g, " ");
+  return (
+    <section
+      className={`of-fade-up overflow-hidden rounded-2xl border ${helped ? "border-ok/40 bg-gradient-to-br from-ok/10 via-panel to-panel" : "border-line bg-panel"}`}
+    >
+      <div className="flex flex-wrap items-center gap-6 p-6">
+        <div className="flex items-center gap-4">
+          <div className="text-center">
+            <BigNumber value={c?.control.succeeded ?? 0} of={c?.control.visitors ?? 0} tone="muted" />
+            <p className="mt-1 text-xs text-muted">reached the goal before</p>
+          </div>
+          <span className={`of-pop text-3xl ${helped ? "text-ok" : "text-muted"}`} aria-hidden style={{ animationDelay: "500ms" }}>
+            →
+          </span>
+          <div className="text-center">
+            <BigNumber value={c?.variant.succeeded ?? 0} of={c?.variant.visitors ?? 0} tone={helped ? "ok" : "muted"} />
+            <p className="mt-1 text-xs text-muted">with the fix</p>
+          </div>
+        </div>
+        <div className="min-w-[220px] flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {test.shipped ? (
+              <span className="of-pop inline-flex items-center gap-1.5 rounded-full bg-ok px-3 py-1 text-sm font-semibold text-background">
+                <CheckIcon width={14} height={14} /> Live on the demo store
+              </span>
+            ) : (
+              <Pill tone="neutral">Not applied</Pill>
+            )}
+            {lesson && <Pill tone="accent">Lesson saved · {lesson}</Pill>}
+            <span className="ml-auto">
+              <RuleInfo />
+            </span>
+          </div>
+          <h2 className="mt-3 text-xl font-semibold leading-snug">
+            {test.shipped ? "The fix helped, and it is now live." : helped ? "The fix helped." : "The fix did not help, so nothing changed."}
+          </h2>
+          {c && <p className="mt-1 text-sm text-muted">{c.reason}</p>}
+        </div>
+      </div>
+      {shipped && shipped.screenshots.includes(`${view}_before`) && (
+        <div className="border-t border-line/70 p-5">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-xs text-muted">{test.shipped ? "What changed on the store" : "The fix that was tested"}</p>
+            <span className="inline-flex rounded-lg border border-line bg-panel p-1 text-xs">
+              {(["desktop", "mobile"] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setView(d)}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 ${view === d ? "bg-panel-2 text-foreground" : "text-muted"}`}
+                >
+                  {d === "desktop" ? <MonitorIcon width={13} height={13} /> : <PhoneIcon width={13} height={13} />}
+                  {d === "desktop" ? "Desktop" : "Phone"}
+                </button>
+              ))}
+            </span>
+          </div>
+          <div key={view} className={`of-fade-up ${view === "mobile" ? "mx-auto max-w-[300px]" : ""}`}>
+            <CompareSlider
+              before={variantShotUrl(data.id, shipped.id, `${view}_before`)}
+              after={variantShotUrl(data.id, shipped.id, `${view}_after`)}
+              label={view === "desktop" ? "Desktop" : "Phone"}
+            />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function NextSteps({ id, shipped, onRerun, rerunning }: { id: string; shipped: boolean; onRerun: () => void; rerunning: boolean }) {
+  const steps = shipped
+    ? [
+        { label: "Fix applied to the store", done: true },
+        { label: "Run the analysis again", done: false, current: true },
+        { label: "See the new score", done: false },
+      ]
+    : [
+        { label: "Fix tested, not applied", done: true },
+        { label: "Pick another design or fix", done: false, current: true },
+      ];
+  return (
+    <section className="of-fade-up rounded-2xl border border-accent/40 bg-accent/5 p-5" style={{ animationDelay: "200ms" }}>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent">What&apos;s next</p>
+      <ol className="mt-3 flex flex-wrap items-center gap-2">
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex items-center gap-2">
+            <span
+              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm ${
+                s.done ? "border-ok/30 bg-ok/10" : s.current ? "of-breathe border-accent/60 bg-accent/10 font-medium" : "border-line text-muted"
+              }`}
+            >
+              <span
+                className={`grid h-5 w-5 place-items-center rounded-full text-[11px] font-bold ${
+                  s.done ? "bg-ok text-background" : s.current ? "bg-accent text-white" : "bg-panel-2 text-muted"
+                }`}
+              >
+                {s.done ? <CheckIcon width={12} height={12} /> : i + 1}
+              </span>
+              {s.label}
+            </span>
+            {i < steps.length - 1 && <ChevronIcon className="text-muted" />}
+          </li>
+        ))}
+      </ol>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {shipped ? (
+          <>
+            <button
+              type="button"
+              onClick={onRerun}
+              disabled={rerunning}
+              className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-accent/25 transition hover:-translate-y-0.5 disabled:opacity-60"
+            >
+              {rerunning ? "Starting…" : "Run the analysis again →"}
+            </button>
+            <a
+              href={DEMO_STORE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line px-4 py-2.5 text-sm hover:border-accent"
+            >
+              <MonitorIcon /> See it live on the store ↗
+            </a>
+          </>
+        ) : (
+          <Link href={`/a/${id}`} className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white hover:opacity-90">
+            Back to the fixes →
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ---- the shoppers, side by side ---------------------------------------------------------------------------
+
+function Path({ v }: { v?: Visitor }) {
+  if (!v) return <span className="text-xs text-muted">–</span>;
+  const ok = v.outcome === "succeeded";
+  return (
+    <span className="flex items-center gap-2">
+      <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full ${ok ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad"}`}>
+        {ok ? <CheckIcon width={13} height={13} /> : <XIcon width={13} height={13} />}
+      </span>
+      <span className="flex flex-wrap items-center gap-1">
+        {v.steps.map((s) => (
+          <span key={s.n} className={`h-2 w-2 rounded-full ${s.struggle ? "bg-bad" : s.action === "done" ? "bg-ok" : "bg-accent/60"}`} />
+        ))}
+      </span>
+      <span className="text-xs text-muted">{v.steps.length} steps</span>
+    </span>
+  );
+}
+
+function ShopperCompare({ id, control, variant }: { id: string; control: Visitor[]; variant: Visitor[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const rows = control.map((c, i) => ({ c, v: variant.find((x) => x.persona === c.persona) ?? variant[i] }));
+  if (!rows.length) return null;
+  return (
+    <Card className="of-fade-up" >
+      <div className="mb-3 grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
+        <span>AI shopper</span>
+        <span>Original page</span>
+        <span>With the fix</span>
+      </div>
+      <ul className="divide-y divide-line/70">
+        {rows.map(({ c, v }) => {
+          const on = open === c.id;
+          return (
+            <li key={c.id}>
+              <button
+                type="button"
+                onClick={() => setOpen(on ? null : c.id)}
+                aria-expanded={on}
+                className="grid w-full grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 py-3 text-left transition hover:bg-panel-2/40"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-panel-2 text-muted">
+                    {c.device === "mobile" ? <PhoneIcon /> : <MonitorIcon />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{c.persona}</span>
+                    <span className="block truncate text-xs text-muted" title={c.task}>
+                      {c.task}
+                    </span>
+                  </span>
+                </span>
+                <Path v={c} />
+                <span className="flex items-center justify-between gap-2">
+                  <Path v={v} />
+                  <ChevronIcon className={`shrink-0 text-muted transition ${on ? "rotate-90" : ""}`} />
+                </span>
+              </button>
+              {on && (
+                <div className="of-fade-up grid gap-3 pb-4 md:grid-cols-2">
+                  <Journey id={id} v={c} />
+                  {v && <Journey id={id} v={v} />}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-2 text-xs text-muted">Click a shopper to see each step and what they saw.</p>
+    </Card>
+  );
+}
+
+// ---- the page ---------------------------------------------------------------------------------------------
+
 const DONE_STEPS = ["Look at the page", "Shoppers try it", "Find problems", "Check the proof", "Choose the fix"];
 
-/** The AI-shopper check after a demo fix is approved: mission control for the test. */
+/** The AI-shopper check after a demo fix is approved. */
 export function TestView({ id }: { id: string }) {
   const router = useRouter();
   const [data, setData] = useState<Analysis | null>(null);
@@ -130,7 +373,7 @@ export function TestView({ id }: { id: string }) {
     : !c
       ? { label: "Shoppers testing", tone: "warn" as const }
       : c.outcome === "better"
-        ? { label: test.shipped ? "Helped · live on the store" : "Helped", tone: "ok" as const }
+        ? { label: test.shipped ? "Live on the store" : "Helped", tone: "ok" as const }
         : { label: "Did not help", tone: "neutral" as const };
 
   return (
@@ -139,7 +382,7 @@ export function TestView({ id }: { id: string }) {
       <header className="of-fade-up flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Does the fix help?</h1>
-          <p className="truncate text-sm text-muted">{data?.url ?? "…"} · the same AI shoppers on the original and on the fixed page</p>
+          <p className="truncate text-sm text-muted">{data?.url ?? "…"} · the same AI shoppers, before and after</p>
         </div>
         <span className="flex-1" />
         {started && ended && <span className="font-mono text-xs tabular-nums text-muted">{formatDuration(ended - started)}</span>}
@@ -173,90 +416,48 @@ export function TestView({ id }: { id: string }) {
           <StepBar
             steps={steps}
             now={
-              <>
-                <strong className="text-foreground">{test.done ? "Done:" : "Now:"}</strong>{" "}
-                {c ? c.reason : "the same AI shoppers try the original page and the page with the fix"}
-              </>
+              test.done ? (
+                <>
+                  <strong className="text-foreground">Done.</strong> {test.shipped ? "The fix is live on the demo store." : "Nothing was changed."}
+                </>
+              ) : (
+                <>
+                  <strong className="text-foreground">Now:</strong> the same AI shoppers try the original page and the page with the fix
+                </>
+              )
             }
           />
-          <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)_360px]">
-            <div className="order-2 space-y-3 lg:order-1">
-              <Arm title="Original page" r={c?.control} winner={false} delay={0} />
-              <Arm title="With the fix" r={c?.variant} winner={c?.outcome === "better"} delay={120} />
-              <p className="rounded-xl border border-line bg-panel px-3 py-2.5 text-xs leading-relaxed text-muted">
-                <span className="text-foreground">The rule:</span> the fix helps if more AI shoppers reach their goal with it, or
-                as many do in at least one step fewer. A few AI shoppers are a usability check, not a statistical test of real
-                people.
-              </p>
-            </div>
-
-            <div className="order-1 min-w-0 space-y-5 lg:order-2">
-              {test.done ? (
-                <Card className={`of-fade-up ${test.shipped ? "border-ok/40 bg-gradient-to-br from-ok/10 to-transparent" : ""}`}>
-                  <div className="flex items-start gap-3">
-                    <span
-                      className={`of-pop grid h-10 w-10 shrink-0 place-items-center rounded-xl border ${
-                        test.shipped ? "border-ok/40 bg-ok/15 text-ok" : "border-line bg-panel-2 text-muted"
-                      }`}
-                    >
-                      <SparkIcon />
-                    </span>
-                    <div className="min-w-0">
-                      <h2 className="text-lg font-semibold">{test.shipped ? "The fix is live on the demo store" : "Nothing was changed"}</h2>
-                      <p className="mt-1 text-sm text-muted">
-                        {test.shipped
-                          ? "The Launcher published it through the snippet already on the store, so every visitor now gets it. The store's own files are unchanged."
-                          : "Only a fix that helps is applied."}
-                      </p>
-                      {test.lesson && <p className="mt-2 text-sm">Lesson: {test.lesson}</p>}
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={analyzeAgain}
-                          disabled={rerunning}
-                          className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent/20 transition hover:-translate-y-0.5 disabled:opacity-60"
-                        >
-                          {rerunning ? "Starting…" : "Analyze the page again"}
-                        </button>
-                        {test.shipped && (
-                          <a
-                            href={DEMO_STORE_URL}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-line px-4 py-2 text-sm hover:border-accent"
-                          >
-                            <MonitorIcon />
-                            Open the demo store
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </Card>
-              ) : (
-                <LiveStage data={data} comparison />
-              )}
-              {test.done && (
-                <Card>
-                  <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">What each AI shopper did</p>
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <Journeys id={id} title="On the original page" list={test.journeys.control} />
-                    <Journeys id={id} title="On the page with the fix" list={test.journeys.variant} />
-                  </div>
-                </Card>
-              )}
-            </div>
-
-            <div className="order-3">
-              <div className="lg:sticky lg:top-4">
-                <TeamChat
-                  lines={feed}
-                  typing={running ? `${working?.name ?? "The team"} is working…` : null}
-                  className="h-[560px] lg:h-[calc(100vh-2rem)] lg:max-h-[720px]"
-                />
+          {test.done ? (
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+              <div className="min-w-0 space-y-5">
+                <ResultHero data={data} test={test} />
+                <NextSteps id={id} shipped={!!test.shipped} onRerun={analyzeAgain} rerunning={rerunning} />
+                <ShopperCompare id={id} control={test.journeys.control} variant={test.journeys.variant} />
+              </div>
+              <div className="lg:sticky lg:top-4 lg:self-start">
+                <TeamChat lines={feed} className="h-[560px] lg:h-[calc(100vh-2rem)] lg:max-h-[720px]" />
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)_360px]">
+              <div className="order-2 space-y-3 lg:order-1">
+                <Arm title="Original page" r={c?.control} winner={false} delay={0} />
+                <Arm title="With the fix" r={c?.variant} winner={false} delay={120} />
+              </div>
+              <div className="order-1 min-w-0 lg:order-2">
+                <LiveStage data={data} comparison />
+              </div>
+              <div className="order-3">
+                <div className="lg:sticky lg:top-4">
+                  <TeamChat
+                    lines={feed}
+                    typing={`${working?.name ?? "The team"} is working…`}
+                    className="h-[560px] lg:h-[calc(100vh-2rem)] lg:max-h-[720px]"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </main>

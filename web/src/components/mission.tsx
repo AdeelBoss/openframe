@@ -389,6 +389,7 @@ const BUBBLE: Record<ActivityItem["tone"], string> = {
 
 function ChatBubble({ item }: { item: ActivityItem }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false); // the detail shows one line until clicked
   const many = item.children.length > 1;
   return (
     <li className="of-slide-in">
@@ -400,7 +401,16 @@ function ChatBubble({ item }: { item: ActivityItem }) {
       </p>
       <div className={`rounded-xl rounded-tl-sm border px-3 py-2 ${BUBBLE[item.tone]}`}>
         <p className="text-[13px] font-medium leading-snug">{item.title}</p>
-        {item.detail && <p className="mt-0.5 text-xs leading-relaxed text-foreground/75">{plain(item.detail)}</p>}
+        {item.detail && (
+          <button
+            type="button"
+            onClick={() => setExpanded(!expanded)}
+            aria-expanded={expanded}
+            className={`mt-0.5 block w-full text-left text-xs leading-relaxed text-foreground/70 hover:text-foreground/90 ${expanded ? "" : "line-clamp-1"}`}
+          >
+            {plain(item.detail)}
+          </button>
+        )}
         {many && (
           <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-[11px] text-accent hover:underline">
             {open ? "Hide" : `Show all ${item.children.length}`}

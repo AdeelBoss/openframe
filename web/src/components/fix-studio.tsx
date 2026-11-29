@@ -115,6 +115,50 @@ function DesignPicker({
   );
 }
 
+/** After a fix went live: the new score against the one before, as the first thing you see. */
+export function ScorePayoff({ data }: { data: Analysis }) {
+  const prev = data.previous_score;
+  const now = data.score?.overall ?? 0;
+  const shown = useCountUp(now, 1400);
+  if (!prev?.change_applied || !data.score) return null;
+  const delta = now - prev.overall;
+  const better = delta > 0;
+  return (
+    <section
+      className={`of-fade-up flex flex-wrap items-center gap-6 rounded-2xl border p-6 ${
+        better ? "border-ok/40 bg-gradient-to-r from-ok/15 via-panel to-panel" : "border-line bg-panel"
+      }`}
+    >
+      <div className="flex items-baseline gap-3 font-mono tabular-nums">
+        <span className="text-4xl font-semibold text-foreground/50 line-through decoration-2">{prev.overall}</span>
+        <span className={`of-pop text-3xl ${better ? "text-ok" : "text-muted"}`} aria-hidden style={{ animationDelay: "400ms" }}>
+          →
+        </span>
+        <span className={`text-6xl font-semibold ${better ? "text-ok" : ""}`}>{shown}</span>
+        <span className={`text-lg font-semibold ${better ? "text-ok" : delta < 0 ? "text-bad" : "text-muted"}`}>
+          {delta > 0 ? "+" : ""}
+          {delta}
+        </span>
+      </div>
+      <div className="min-w-[240px] flex-1">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">Page health after your fix</p>
+        <p className="mt-1 text-lg font-semibold">
+          {better
+            ? "Your fix worked: the page scores higher than before."
+            : delta === 0
+              ? "The score is the same as before the fix."
+              : "The score is lower than before the fix."}
+        </p>
+        <p className="mt-1 text-sm text-muted">
+          {better
+            ? "The agents analyzed the page again with the fix live. Below: what is left to improve."
+            : "The fix helped the AI shoppers, but this audit found other problems. They are below, ready to fix."}
+        </p>
+      </div>
+    </section>
+  );
+}
+
 // ---- the report, folded -----------------------------------------------------------------------------
 
 /** For a site the person doesn't own: what they can do here, and where to see the whole loop. */
@@ -197,7 +241,7 @@ export function ReportStrip({ data, startOpen = false }: { data: Analysis; start
               </p>
               <p className="text-xs text-muted">page health</p>
             </div>
-            {delta !== null && (
+            {delta !== null && !prev?.change_applied && (
               <Pill tone={delta > 0 ? "ok" : delta < 0 ? "bad" : "neutral"}>
                 {delta > 0 ? "+" : ""}
                 {delta} since the last analysis
