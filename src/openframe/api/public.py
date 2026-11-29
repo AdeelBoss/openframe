@@ -101,6 +101,7 @@ class ApproveIn(BaseModel):
 class FixIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hypothesis_id: Annotated[str, Field(min_length=1, max_length=128)]
+    variant_id: Annotated[str, Field(max_length=128)] | None = None
     instructions: Annotated[str, Field(max_length=1000)] = ""
     edits: Annotated[list[TextEditIn], Field(max_length=30)] = []
 
@@ -285,6 +286,20 @@ def _feed_meta(m: MessageRow) -> dict:
     elif m.type == "decision.recorded" and p["decision"].startswith(("Retry", "Approval refused", "Failed")):
         tone = "warn"
     return {"title": title[:160], "detail": detail[:400], "category": category, "tone": tone}
+
+
+def _log_text(m: MessageRow) -> str:
+    """One line per message for the live logs: every event, bookkeeping included."""
+    p = m.payload
+    match m.type:
+        case "task.assigned":
+            return f"{p['kind']} task to {m.to} (attempt {p['attempt']})"
+        case "task.completed":
+            return f"{p['kind']} done" + (f": {p['summary']}" if p.get("summary") else "")
+    text = _feed_text(m)
+    if text:
+        return text
+    return json.dumps(p, separators=(",", ":"), default=str)
 
 
 def _health(s: Any, snapshot_id: str | None) -> dict | None:
@@ -511,6 +526,16 @@ def analysis_view(store: Store, project_id: str, data_dir: Path | None = None) -
         ),
         key=lambda h: -h["score"],
     )
+    log = [
+        {
+            "time": m.created_at.isoformat(),
+            "agent": m.producer,
+            "to": m.to or "",
+            "type": m.type,
+            "text": _log_text(m)[:600],
+        }
+        for m in messages
+    ]
     feed = []
     for m in messages:
         text = _feed_text(m)
@@ -565,6 +590,7 @@ def analysis_view(store: Store, project_id: str, data_dir: Path | None = None) -
             for v in variants
         ],
         "feed": feed,
+        "log": log[-500:],
         "cost_usd": round(cost, 4),
     }
 
@@ -775,7 +801,7 @@ def build_router(store: Store, policy: UrlPolicy | None = None, data_dir: Path |
                 "to": "orchestrator",
                 "project_id": project_id,
                 "correlation_id": project_id,
-                "payload": body.model_dump(),
+                "payload": body.model_dump(exclude_none=True),
             }
         )
         with store.sessions.begin() as s:

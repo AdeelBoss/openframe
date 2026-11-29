@@ -306,6 +306,8 @@ class FixRequested(_Payload):
     hypothesis_id: Ref
     instructions: Annotated[str, Field(max_length=1000)] = ""
     edits: Annotated[list[TextEdit], Field(max_length=30)] = Field(default_factory=list)
+    #: The design to start from (one of this fix's variants); the latest one that passed QA if left out.
+    variant_id: Ref | None = None
 
 
 class ApprovalDecision(_Payload):

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { Journey } from "@/components/analysis";
 import { MonitorIcon, SparkIcon } from "@/components/icons";
+import { LiveLogs } from "@/components/logs";
 import { Card, Pill, Skeleton, TopBar, formatDuration, useCountUp, useNow } from "@/components/investigation";
 import { LiveStage, StepBar, TeamChat, type PlainStep } from "@/components/mission";
 import { ApiError, DEMO_STORE_URL, getAnalysis, startAnalysis, type Analysis, type ArmResult, type Visitor } from "@/lib/api";
@@ -142,6 +143,7 @@ export function TestView({ id }: { id: string }) {
         </div>
         <span className="flex-1" />
         {started && ended && <span className="font-mono text-xs tabular-nums text-muted">{formatDuration(ended - started)}</span>}
+        {data && <LiveLogs data={data} running={running} from={feed[0]?.time} />}
         <Pill tone={status.tone} live={running}>
           {status.label}
         </Pill>

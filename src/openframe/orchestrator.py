@@ -60,8 +60,8 @@ DEADLINES = {
     "audit": timedelta(seconds=180),
     "answer": timedelta(seconds=120),
     "strategize": timedelta(seconds=120),
-    "build": timedelta(seconds=120),
-    "qa": timedelta(seconds=120),
+    "build": timedelta(seconds=240),
+    "qa": timedelta(seconds=420),
     "publish": timedelta(seconds=60),
     "compare": timedelta(seconds=600),
     "ship": timedelta(seconds=120),
@@ -592,7 +592,8 @@ class Orchestrator:
         elif kind == "qa" and state == "QA":
             variants = self._current_variants(project)
             statuses = {d["variants"][v]["status"] for v in variants}
-            if statuses == {"passed"} and d.get("purpose") == "analysis":
+            if "passed" in statuses and d.get("purpose") == "analysis":
+                # An analysis offers several designs: ready once one of them passed (the others stay visible).
                 # An analysis ends here: a report and a previewed variant. Nothing is published.
                 self._finish_current(s, project, "completed")
                 project.current_task_id = None
@@ -977,6 +978,7 @@ class Orchestrator:
                 "revision": d["revision"],
                 "instructions": p.get("instructions", ""),
                 "edits": p.get("edits", []),
+                "variant_id": p.get("variant_id"),
             }
             if adjusting and built
             else None

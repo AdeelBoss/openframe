@@ -34,6 +34,87 @@ function fixState(data: Analysis, h: Hypothesis) {
   return { all, latest, passed, busy };
 }
 
+/** The designs to pick from: the latest round the Builder made, then earlier ones that passed (max 4). */
+function designsOf(all: Variant[]): { v: Variant; label: string }[] {
+  if (!all.length) return [];
+  const top = Math.max(...all.map((v) => v.revision));
+  const latest = all.filter((v) => v.revision === top);
+  const earlier = all.filter((v) => v.revision !== top && v.status === "passed").reverse();
+  const letters = "ABCD";
+  const named = latest.map((v, i) => ({
+    v,
+    label: latest.length > 1 ? `Design ${letters[i]}` : top > 0 ? "Your adjusted version" : "Design A",
+  }));
+  return [...named, ...earlier.map((v) => ({ v, label: `Earlier version ${v.revision + 1}` }))].slice(0, 4);
+}
+
+function defaultDesign(designs: { v: Variant }[]): Variant | undefined {
+  return (designs.find((d) => d.v.status === "passed") ?? designs[0])?.v;
+}
+
+function DesignPicker({
+  data,
+  designs,
+  selected,
+  onPick,
+}: {
+  data: Analysis;
+  designs: { v: Variant; label: string }[];
+  selected: string;
+  onPick: (id: string) => void;
+}) {
+  if (designs.length < 2) return null;
+  return (
+    <div>
+      <p className="mb-2 text-xs text-muted">Pick a design. It shows in the preview below, and it is the one you adjust or approve.</p>
+      <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${designs.length}, minmax(0, 1fr))` }}>
+        {designs.map(({ v, label }, i) => {
+          const on = v.id === selected;
+          const tone = v.status === "passed" ? "ok" : v.status === "failed" ? "bad" : "accent";
+          return (
+            <button
+              key={v.id}
+              type="button"
+              onClick={() => onPick(v.id)}
+              aria-pressed={on}
+              className={`of-fade-up group flex min-w-0 flex-col overflow-hidden rounded-2xl border text-left transition hover:-translate-y-0.5 ${
+                on ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-accent/50"
+              } ${v.status === "failed" ? "opacity-75" : ""}`}
+              style={{ animationDelay: `${i * 80}ms` }}
+            >
+              <span className="relative block h-32 overflow-hidden bg-white">
+                {v.screenshots.includes("desktop_after") ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- API screenshots
+                  <img
+                    src={variantShotUrl(data.id, v.id, "desktop_after")}
+                    alt={`${label}, desktop`}
+                    loading="lazy"
+                    className="h-full w-full object-cover object-top transition duration-500 group-hover:scale-[1.03]"
+                  />
+                ) : (
+                  <Skeleton className="h-full rounded-none" />
+                )}
+                {on && (
+                  <span className="of-pop absolute right-2 top-2 grid h-6 w-6 place-items-center rounded-full bg-accent text-xs font-bold text-white">
+                    ✓
+                  </span>
+                )}
+              </span>
+              <span className={`flex flex-1 flex-col gap-1.5 p-3 ${on ? "bg-accent/10" : "bg-panel"}`}>
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{label}</span>
+                  <Pill tone={tone}>{v.status === "passed" ? "Passed QA" : v.status === "failed" ? "Rejected" : "Checking"}</Pill>
+                </span>
+                <span className="line-clamp-2 text-xs text-muted">{plain(v.summary || v.changes[0] || "")}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ---- the report, folded -----------------------------------------------------------------------------
 
 /** For a site the person doesn't own: what they can do here, and where to see the whole loop. */
@@ -216,7 +297,7 @@ function FixList({ data, selected, onPick }: { data: Analysis; selected: string;
                 {status[0]}
               </Pill>
             </span>
-            <span className="line-clamp-3 text-sm font-semibold leading-snug">{passed?.summary || headline(h.statement).title}</span>
+            <span className="line-clamp-3 text-sm font-semibold leading-snug">{headline(h.statement).title}</span>
             {finding && <span className="line-clamp-2 text-xs text-muted">Fixes: {plain(finding.observation)}</span>}
             <span className="flex flex-wrap gap-1.5 text-[11px]">
               <span className="rounded-md bg-panel-2 px-2 py-0.5 text-foreground/80">Impact {h.ice.impact}/10</span>
@@ -238,7 +319,8 @@ function Preview({ data, v }: { data: Analysis; v: Variant }) {
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-muted">
-          Version {v.revision + 1} · {v.status === "passed" ? "passed QA on desktop and phone" : v.status === "failed" ? "rejected by QA" : "being checked"}
+          {v.summary ? `${plain(v.summary)} · ` : ""}
+          {v.status === "passed" ? "passed QA on desktop and phone" : v.status === "failed" ? "rejected by QA" : "being checked"}
         </span>
         <span className="inline-flex rounded-lg border border-line bg-panel p-1 text-xs">
           {(["desktop", "mobile"] as const).map((d) => (
@@ -284,6 +366,7 @@ function Adjust({ data, h, base, onDone }: { data: Analysis; h: Hypothesis; base
       await requestFix(data.id, h.id, {
         instructions: note.trim(),
         edits: edits.map((f) => ({ index: f.index, text: texts[f.index].trim() })),
+        variant_id: base.id,
       });
       setTexts({});
       setNote("");
@@ -375,8 +458,22 @@ function Building({ data }: { data: Analysis }) {
   );
 }
 
-function SelectedFix({ data, h, onChange }: { data: Analysis; h: Hypothesis; onChange: () => void }) {
-  const { latest, passed, busy } = fixState(data, h);
+function SelectedFix({
+  data,
+  h,
+  design,
+  designs,
+  onPickDesign,
+  onChange,
+}: {
+  data: Analysis;
+  h: Hypothesis;
+  design: Variant | undefined;
+  designs: { v: Variant; label: string }[];
+  onPickDesign: (id: string) => void;
+  onChange: () => void;
+}) {
+  const { latest, busy } = fixState(data, h);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const anyBusy = BUSY.includes(data.state);
@@ -392,13 +489,12 @@ function SelectedFix({ data, h, onChange }: { data: Analysis; h: Hypothesis; onC
       setSending(false);
     }
   }
-  const base = passed ?? latest;
   const idea = headline(h.statement);
   return (
     <div className="min-w-0 space-y-4">
       <div>
-        <h1 className="text-xl font-semibold leading-snug tracking-tight sm:text-2xl">{passed?.summary || idea.title}</h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-muted">{passed?.summary ? plain(h.statement) : idea.rest}</p>
+        <h1 className="text-xl font-semibold leading-snug tracking-tight sm:text-2xl">{idea.title}</h1>
+        {idea.rest && <p className="mt-1.5 text-sm leading-relaxed text-muted">{idea.rest}</p>}
       </div>
       {busy ? (
         <Building data={data} />
@@ -421,17 +517,15 @@ function SelectedFix({ data, h, onChange }: { data: Analysis; h: Hypothesis; onC
         </Card>
       ) : (
         <>
-          {latest.status === "failed" && (
+          <DesignPicker data={data} designs={designs} selected={design?.id ?? ""} onPick={onPickDesign} />
+          {design?.status === "failed" && (
             <p className="of-fade-up flex gap-2 rounded-xl border border-bad/40 bg-bad/10 px-4 py-3 text-sm">
               <AlertIcon className="mt-0.5 shrink-0 text-bad" />
-              <span>
-                QA rejected the latest version: {latest.qa_reasons[0] ?? "see the checks"}.
-                {passed ? " The preview shows the last version that passed." : ""}
-              </span>
+              <span>QA rejected this design: {plain(design.qa_reasons[0] ?? "see the checks")}. Pick another one, or adjust it.</span>
             </p>
           )}
-          <Preview data={data} v={passed ?? latest} />
-          {!anyBusy && base && <Adjust key={base.id} data={data} h={h} base={base} onDone={onChange} />}
+          {design && <Preview data={data} v={design} />}
+          {!anyBusy && design && <Adjust key={design.id} data={data} h={h} base={design} onDone={onChange} />}
         </>
       )}
     </div>
@@ -440,9 +534,9 @@ function SelectedFix({ data, h, onChange }: { data: Analysis; h: Hypothesis; onC
 
 // ---- the right column -------------------------------------------------------------------------------
 
-function Approve({ data, h }: { data: Analysis; h: Hypothesis }) {
+function Approve({ data, design }: { data: Analysis; design: Variant | undefined }) {
   const router = useRouter();
-  const { passed } = fixState(data, h);
+  const passed = design?.status === "passed" ? design : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const approval = data.approval;
@@ -450,7 +544,7 @@ function Approve({ data, h }: { data: Analysis; h: Hypothesis }) {
   const reason = !approval?.allowed
     ? approval?.reason
     : !passed
-      ? "This fix needs to pass QA before it can be approved."
+      ? "Pick a design that passed QA to approve it."
       : BUSY.includes(data.state)
         ? "Wait until the fix being built is checked."
         : "";
@@ -474,7 +568,7 @@ function Approve({ data, h }: { data: Analysis; h: Hypothesis }) {
         disabled={!allowed || busy}
         className="w-full rounded-xl bg-accent px-4 py-3.5 text-sm font-semibold text-white shadow-lg shadow-accent/20 transition enabled:hover:-translate-y-0.5 disabled:opacity-40"
       >
-        {busy ? "Approving…" : "Approve this fix and test it"}
+        {busy ? "Approving…" : "Approve this design and test it"}
       </button>
       <p className="text-center text-xs text-muted">
         {allowed ? "AI shoppers try both versions; it goes live on the demo store only if it helps." : reason}
@@ -511,17 +605,30 @@ export function FixStudio({ data, onChange }: { data: Analysis; onChange: () => 
   const ideas = data.hypotheses ?? [];
   const chosen = ideas.find((h) => h.status === "chosen");
   const [picked, setPicked] = useState<string | null>(null);
+  const [designPick, setDesignPick] = useState<Record<string, string>>({});
   const selected = ideas.find((h) => h.id === picked) ?? chosen ?? ideas[0];
   if (!selected) return null;
   const variants = fixState(data, selected).all;
+  const designs = designsOf(variants);
+  const design = designs.find((d) => d.v.id === designPick[selected.id])?.v ?? defaultDesign(designs);
   return (
     <div className="grid gap-5 xl:grid-cols-[300px_minmax(0,1fr)_340px]">
       <FixList data={data} selected={selected.id} onPick={setPicked} />
-      <SelectedFix key={selected.id} data={data} h={selected} onChange={onChange} />
+      <SelectedFix
+        key={selected.id}
+        data={data}
+        h={selected}
+        design={design}
+        designs={designs}
+        onPickDesign={(id) => setDesignPick({ ...designPick, [selected.id]: id })}
+        onChange={onChange}
+      />
       <div className="space-y-4">
         <Why data={data} h={selected} />
-        {variants.length > 0 && <QaHistory variants={variants} />}
-        <Approve data={data} h={selected} />
+        {variants.length > 0 && (
+          <QaHistory variants={designs.map((d) => d.v)} labels={Object.fromEntries(designs.map((d) => [d.v.id, d.label]))} />
+        )}
+        <Approve data={data} design={design} />
         <TeamChat lines={data.feed} typing={BUSY.includes(data.state) ? "The Builder and QA Guard are working…" : null} className="h-[360px]" />
       </div>
     </div>
